@@ -59,6 +59,47 @@ test('events setup waits for open and cancellation closes only its socket',async
   await new Promise(setImmediate);nextAbort.abort();
   await assert.rejects(canceled,{name:'AbortError'});assert.equal(sockets[1].closed,true);
 });
+
+function mediaFixture() {
+  const f=fixture(),sockets=[];let reset=0,refresh=0;
+  class Socket extends EventTarget {
+    static OPEN=1;
+    static mediaAvailable=true;
+    constructor(url,protocols){super();this.url=url;this.protocols=protocols;this.media=protocols.includes('raccess.media-ws.v1');this.readyState=0;this.mediaEpoch=2;sockets.push(this);}
+    close(){this.readyState=3;this.onclose?.();}
+    discardMedia(){this.discarded=true;}
+  }
+  Object.assign(f.context,{WebSocket:Socket,URL,location:{origin:'https://device.example'},
+    resetDecoder(){reset++;},refreshVideo(){refresh++;},clipboard:{start(){}},chat:{start(){}},
+    request:async(method,url)=>{f.requests.push({method,url});return {ticket:'ticket-'+f.requests.length};}});
+  f.state.sessionId='business-stays';
+  return {...f,sockets,reset:()=>reset,refresh:()=>refresh};
+}
+
+test('media epochs reject late reset notices and a closed media flow reopens only video with a fresh ticket',async()=>{
+  const f=mediaFixture(),abort=new AbortController();
+  const opening=f.context.openStream('/stream',0,abort.signal);
+  await new Promise(setImmediate);
+  const first=f.sockets[0];assert.equal(first.media,true);first.readyState=1;first.onopen();await opening;
+  first.dispatchEvent(new Event('mediareset'));assert.equal(f.reset(),1);
+  first.onmessage({data:JSON.stringify({type:'video_reset',media_epoch:2})});assert.equal(f.reset(),1);
+  first.onmessage({data:JSON.stringify({type:'video_reset',media_epoch:3})});assert.equal(f.reset(),2);assert(first.discarded);
+  first.dispatchEvent(new Event('mediagap'));assert.equal(f.refresh(),1);
+  first.close();await new Promise(setImmediate);
+  assert.equal(f.sockets.length,2);assert.equal(f.sockets[1].media,false);assert.equal(f.state.sessionId,'business-stays');
+  f.sockets[1].readyState=1;f.sockets[1].onopen();await new Promise(setImmediate);
+  assert.equal(f.state.stream,f.sockets[1]);
+  assert.deepEqual(f.requests.map(r=>r.url),['/desk/sessions/business-stays/stream-tickets/','/desk/sessions/business-stays/stream-tickets/']);
+});
+
+test('failed initial media negotiation falls back once without recreating the business session',async()=>{
+  const f=mediaFixture(),abort=new AbortController();
+  const opening=f.context.openStream('/stream',0,abort.signal);
+  await new Promise(setImmediate);f.sockets[0].onerror();await new Promise(setImmediate);
+  assert.equal(f.sockets.length,2);assert.equal(f.sockets[1].media,false);
+  f.sockets[1].readyState=1;f.sockets[1].onopen();await opening;
+  assert.equal(f.state.sessionId,'business-stays');assert.equal(f.requests.length,2);
+});
 // 服务器已经创建会话但 POST 响应晚到时，模式切换必须释放该资源，且只有一个连接任务。
 test('a late session creation is deleted before the replacement connects',async()=>{
   const f=fixture();const old=f.context.runConnection();await f.posted;

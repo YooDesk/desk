@@ -3,7 +3,7 @@ import { RemoteHTTP, validateContext } from './http.js';
 import { connectRelay } from './relay.js';
 import { resumableMux } from './resume-mux.js';
 import { connectRTC, ConnectivityError } from './rtc.js';
-import { RemoteSocket } from './socket.js';
+import { openMediaSocket } from './media-socket.js';
 
 const turnRefreshLeadMs = 75000;
 const turnRefreshRetryMs = 5000;
@@ -174,6 +174,7 @@ export async function connectResumableSession({ context, grant, prepareCarrier, 
     get path() { return activePath; },
     attempts,
     http,
+    get mediaAvailable() { return active?.mediaPeer?.available === true; },
     background,
     switchTo,
     async selectedPair() {
@@ -181,7 +182,7 @@ export async function connectResumableSession({ context, grant, prepareCarrier, 
       return { ...pair, diagnostics: { pairs: [], dataSent: 0, dataReceived: 0,
         ...pair.diagnostics, probes: probes.map(p => ({ ...p })) } };
     },
-    openSocket: (url, protocols) => new RemoteSocket(http, url, protocols),
+    openSocket: (url, protocols) => openMediaSocket(http, url, protocols, active?.mediaPeer),
     close: session.close,
   };
 }

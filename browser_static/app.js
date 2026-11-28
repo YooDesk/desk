@@ -541,6 +541,8 @@
   var connectionGeneration = 0;
   var connectionAttempt = null;
   var connectionController = null;
+  var mediaRecoveryController = null;
+  var mediaDisabled = false;
   var reconnectTimer;
   var retryDelay = 500;
   var restartAt = 0;
@@ -824,19 +826,33 @@
       state.stats.ping = null;
     }
   }
-  async function openStream(url, generation, signal) {
+  async function openStream(url, generation, signal, reliableOnly) {
     var ticket = await request('POST', api + '/sessions/' + state.sessionId + '/stream-tickets/', {channel: 'stream', protocols: ['h264s']}, signal);
     ensureGeneration(generation);
-    var ws = new WebSocket(new URL(url, window.__yoodeskViewer?.origin ?? location.origin).toString().replace(/^http/, 'ws'), ['raccess.business.v2', 'raccess.ticket.' + ticket.ticket]);
+    var protocols = ['raccess.business.v2', 'raccess.ticket.' + ticket.ticket];
+    if (!reliableOnly && !mediaDisabled && WebSocket.mediaAvailable === true) { protocols.unshift('raccess.media-ws.v1'); }
+    var ws = new WebSocket(new URL(url, window.__yoodeskViewer?.origin ?? location.origin).toString().replace(/^http/, 'ws'), protocols);
+    var opened = false;
     state.stream = ws;
     state.waitingKey = true;
     ws.binaryType = 'arraybuffer';
+    ws.addEventListener('mediareset', function () {
+      if (state.stream === ws && generation === connectionGeneration) { resetDecoder(); }
+    });
+    ws.addEventListener('mediagap', function () {
+      if (state.stream === ws && generation === connectionGeneration) { refreshVideo(); }
+    });
     ws.onmessage = function (event) {
       if (state.stream !== ws || generation !== connectionGeneration) { return; }
       if (typeof event.data === 'string') {
         var control;
         try { control = JSON.parse(event.data); } catch (error) { say('无效的视频控制消息', true); return; }
-        if (control.type === 'video_reset') { state.videoRecovering = true; resetDecoder(); }
+        if (control.type === 'video_reset') {
+          // 可靠通知可能晚于独立通道的新起点到达，不能清掉已交付的新关键帧。
+          if (ws.media && Number.isInteger(control.media_epoch) && control.media_epoch <= ws.mediaEpoch) { return; }
+          if (ws.media) { ws.discardMedia(control.media_epoch); }
+          state.videoRecovering = true; resetDecoder();
+        }
         else if (control.type === 'pong') {
           observePong(control);
         }
@@ -846,12 +862,13 @@
       diagnostic.binaryMessages = (diagnostic.binaryMessages || 0) + 1;
       handleFrame(new Uint8Array(event.data));
     };
-    await new Promise(function (resolve, reject) {
+    try { await new Promise(function (resolve, reject) {
       function cancelled() { ws.close(); reject(new DOMException('连接已取消', 'AbortError')); }
       signal.addEventListener('abort', cancelled, {once: true});
       ws.onopen = function () {
         signal.removeEventListener('abort', cancelled);
         if (state.stream !== ws || generation !== connectionGeneration) { ws.close(); reject(new DOMException('连接已取消', 'AbortError')); return; }
+        opened = true;
         lastPong = streamOpenedAt = performance.now();
         setStatus('已连接', 'active');
         updateReadonlyControl();
@@ -862,10 +879,38 @@
       ws.onclose = function () {
         signal.removeEventListener('abort', cancelled);
         reject(new Error('数据流已关闭'));
-        if (state.stream === ws) { restartConnection(true, 'stream_closed'); }
+        if (state.stream === ws) {
+          if (ws.media) { if (opened) { recoverMediaStream(url, generation); } }
+          else { restartConnection(true, 'stream_closed'); }
+        }
       };
       ws.onerror = function () { reject(new Error('数据流连接失败')); };
       if (signal.aborted) { cancelled(); }
+    }); } catch (error) {
+      if (ws.media && !reliableOnly && !signal.aborted && generation === connectionGeneration && state.stream === ws) {
+        mediaDisabled = true;
+        state.stream = null; ws.close(); resetDecoder();
+        // 每次取得新票据，只重开视频流；不删除业务会话或重放输入/文件。
+        return openStream(url, generation, signal, true);
+      }
+      throw error;
+    }
+  }
+
+  function recoverMediaStream(url, generation) {
+    if (mediaRecoveryController || !connectionWanted || generation !== connectionGeneration) { return; }
+    var controller = mediaRecoveryController = new AbortController();
+    mediaDisabled = true;
+    var deadline = setTimeout(function () { controller.abort(); }, 4500);
+    state.stream = null;
+    state.videoRecovering = true;
+    resetDecoder();
+    openStream(url, generation, controller.signal, true).catch(function () {
+      if (!controller.signal.aborted && generation === connectionGeneration) { restartConnection(true, 'media_fallback_failed'); }
+      else if (generation === connectionGeneration && connectionWanted) { restartConnection(true, 'media_fallback_timeout'); }
+    }).finally(function () {
+      clearTimeout(deadline);
+      if (mediaRecoveryController === controller) { mediaRecoveryController = null; }
     });
   }
 
@@ -1242,6 +1287,7 @@
           if (state.videoRecovering) { state.videoRecovering = false; say('画面已恢复'); }
           if (stream && stream.readyState === WebSocket.OPEN) {
             stream.send(JSON.stringify({type: 'video_received', pts: pts}));
+            if (typeof stream.mediaDecoded === 'function') { stream.mediaDecoded(); }
           }
         } finally { frame.close(); }
       },
@@ -1399,6 +1445,7 @@
   }
 
   function disconnect() {
+    if (mediaRecoveryController) { mediaRecoveryController.abort(); mediaRecoveryController = null; }
     var id = state.sessionId;
     teardown();
     cleanupTail = cleanupTail.then(function () { return deleteSession(id); });

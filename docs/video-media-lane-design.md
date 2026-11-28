@@ -2,7 +2,8 @@
 
 状态：P3 实现中。已新增候选协议、边界编解码、接收端重组、Native 会话注册
 与授权升级路径中的媒体桥，并通过真实 Native/Edge 合成字节互通。浏览器
-业务 SDK/Desk 桌面尚未接入，新通道仅在显式标记请求时启用，不能作为完成交付。
+业务 SDK 与 Desk 发送端已接线，尚未完成真实业务桌面的签名授权、FPS 与弱网
+验收。新通道仅在显式标记请求时启用，不能作为完成交付。
 前置 P1/P2 的结果见[开发计划](video-network-plan.md)。本阶段完成仍需版本化
 协议、正反向量、双方实现、真实浏览器/原生互通及丢包验收。
 
@@ -86,12 +87,12 @@ P6 的编码协商仍是独立待实现项目，不因新增媒体通道而自�
 
 ## 接下来的实施顺序
 
-1. 生产 Peer 注册表绑定已认证会话、根代次和当前 carrier；grant bind、HTTP
-   授权、Backend 101/subprotocol 全部成功后才注册媒体流，撤销/切路清理。
-2. 原生媒体桥共用既有 SID 方向桶；每流 critical/normal 通道有界发送，
-   不允许未提交额度累计突破 burst，直连判断沿用 Native 实际候选对。
-3. 浏览器能力管理与独立媒体 Socket、Desk envelope/epoch 生产端接入，
-   流级回退及解码后恢复；同步其他仓库 SDK 和嵌入资源。
+1. Peer 注册表及授权 HTTP 升级路径已接线；继续验证真实 grant bind、HTTP
+   授权、Backend 101/subprotocol 和撤销/切路的完整链路。
+2. 原生媒体桥已接入既有 SID 方向桶及独立通道；继续实测中继共享预算、
+   真实 RTT 下的有界吞吐、直连豁免和错误清理。
+3. 浏览器媒体 Socket、Desk envelope/epoch、流级回退和 SDK 副本已接线；
+   继续在真实业务与可见解码输出中验收恢复及兼容，不以合成字节代替桌面。
 4. 真授权 Native/Chromium、多路径、撤销和校准弱网/UDP 丢包验收，再完成
    P4 参考帧恢复、P5 多观众隔离、P6 编码协商。
 
@@ -121,3 +122,36 @@ P6 的编码协商仍是独立待实现项目，不因新增媒体通道而自�
 全套并发测试曾暴露新增取消夹具依赖首轮 poll 调度的断言问题：Peer driver
 尚持创建锁时，名额已预留而通道未创建。已改为等待实际通道记录，再取消并
 验证关闭；不能把一次 pending 当成通道已经存在。
+
+## 浏览器与 Desk 发送端接入进展
+
+- `MediaPeer` 校验 Native DCEP 的协议、可靠性和一次性绑定，复用有界接收器。
+  `RemoteMediaSocket` 保留成熟 WS parser 处理可靠流，媒体完整消息单独校验；
+  实际 WS driver 的半帧测试确认两条独立顺序不会串包。
+- SDK 主通道发送兼容 `+media1` 能力请求；只有收到 Native hello 才报告
+  `WebSocket.mediaAvailable`。选路与 viewer 包装保留动态 getter，不能把初始
+  WSS 的 false 快照冻结。未支持能力的端沿用原可靠 Socket。
+- Desk 只在媒体 subprotocol 被选择时封装视频/音频/光标；关键帧开启新 epoch，
+  可靠 `video_reset` 带目标 `media_epoch`。迟到的旧通知不能清空已交付或仍在
+  重组的新起点。publication 时间取 WS 发送时刻，不是采集或编码时刻。
+- 丢帧事件不伪造解码确认。首图尚未绘制时，缺口最多延后 800 ms；应用绘制
+  后调用 `mediaDecoded()`，再请求参考链恢复；新 epoch 进展抑制旧缺口通知。
+- 媒体失败只用新票据重开同业务会话的视频流，随后本页保留可靠模式；不删除
+  会话或重放输入/文件。媒体流断开后保留 5 秒无流回收宽限，不延长原授权。
+- SDK 与新增协议资产已同步 Gateway、WebService、SSH、RDP、VNC。Gateway
+  已有队列上限、诊断、退出清理和 TURN 时间预算保持；旧非 resume SDK 采用
+  对应适配，没有用整份新 RTC 文件覆盖其 API。Gateway 嵌入适配器已重新构建。
+
+当前证据：Desk 主机库 109 项通过；Native 全套 107 项通过、1 项既有手工吞吐
+忽略；主机 `dynamic_plugins` 的 VNC/RDP 代理夹具 1 项通过（非新 Desk DLL
+的桌面验收）；Gateway 前端 106 项通过；SSH、
+RDP、VNC 新媒体专项各 19 项通过；Desk 前端 71 项全部通过。真实 Edge 四组探针中第四组使用生产
+`MediaPeer` 与 Native 媒体桥，视频、可靠 binary 和可靠 text 均完整收到，报告
+为 `artifacts/media-p3/browser-peer-production-probe.json`。它仍使用合成 Access，
+不证明实际 HTTP 授权升级、业务 Desk、144 FPS 或 UDP 丢包。
+
+WebService 全前端 200 项中 187 通过、13 失败：旧剪贴板/文件/心跳夹具与当前
+Desk 协议/统计辅助函数不匹配。已从两个仓库的已提交 HEAD 提取源码和夹具，
+独立快照复现完全相同的 13 个失败名；证据为
+`artifacts/media-p3/baseline-ui-136b1c08/comparison.json`。不能将该全套标为通过，
+夹具对齐仍待补齐。实际完整业务链路与弱网验收继续，P3–P6 均未完成。

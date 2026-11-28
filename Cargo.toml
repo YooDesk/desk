@@ -11,6 +11,7 @@ name = "yoodesk_desk"
 path = "src/lib.rs"
 
 [dependencies]
+anyhow = "1"
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.22"
 bytes = "1"

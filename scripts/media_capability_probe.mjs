@@ -10,7 +10,9 @@ const output = process.argv[3];
 if (!binary || !output) throw new Error('native probe binary and output JSON required');
 const wire = await readFile(new URL('../frontend/packages/transport/media-wire.js', import.meta.url), 'utf8');
 const receiver = await readFile(new URL('../frontend/packages/transport/media-receiver.js', import.meta.url), 'utf8');
-const source = (wire + '\n' + receiver.replace(/^import .*;\r?\n/m, '')).replace(/^export /gm, '');
+const mediaPeerSource = await readFile(new URL('../frontend/packages/transport/media-peer.js', import.meta.url), 'utf8');
+const source = (wire + '\n' + receiver.replace(/^import .*;\r?\n/gm, '') + '\n' +
+  mediaPeerSource.replace(/^import .*;\r?\n/gm, '')).replace(/^export /gm, '');
 const report = {v: 1, scope: 'DCEP and opaque synthetic messages, not authorization or desktop FPS', cases: []};
 const browser = await chromium.launch({channel: 'msedge', headless: true,
   args: ['--disable-features=WebRtcHideLocalIpsWithMdns']});
@@ -40,7 +42,8 @@ try {
       await page.addScriptTag({content: source});
       await page.evaluate(async ({requested, production}) => {
         const pc = window.pc = new RTCPeerConnection({iceServers: []});
-        window.result = {mainEcho: false, media: [], reliableControl: 0, gaps: 0, remoteChannels: [], failure: null};
+        const productionPeer = production ? new MediaPeer(pc) : null;
+        window.result = {mainEcho: false, media: [], reliableControl: 0, reliableText: 0, gaps: 0, remoteChannels: [], failure: null};
         let remoteSet = false;
         const candidates = [];
         window.signal = async (message) => {
@@ -54,6 +57,18 @@ try {
         window.probeReady = true;
         const mediaChannels = new Map();
         let cap, hello, ready, bound = false;
+        const productionListener = {
+          onBound() {bound = true;},
+          onGap() {window.result.gaps++;},
+          onFailure() {window.result.failure = 'production browser media failed';},
+          onMessage(frame) {
+            const expected = frame.message === 1n ? 32771 : 40003;
+            if (frame.bytes.length !== expected || !frame.bytes.every((v,i) => v === i * 31 % 251)) {
+              window.result.failure = 'production browser opaque bytes differ'; return;
+            }
+            window.result.media.push(frame.message.toString());
+          },
+        };
         const assembled = new MediaReceiver({flow: 1, onGap() {window.result.gaps++;}, onMessage(frame) {
           const expected = frame.message === 1n ? 32771 : 40003;
           const decoded = decodeMediaWsFrame(frame.bytes);
@@ -64,6 +79,10 @@ try {
           window.result.media.push(frame.message.toString());
         }});
         const bind = () => {
+          if (production) {
+            if (!bound && ready && productionPeer.available) productionPeer.attach(ready, productionListener);
+            return;
+          }
           if (bound || !hello || !cap || mediaChannels.size !== 2 ||
               (production && !ready) ||
               [...mediaChannels.values()].some((channel) => channel.readyState !== 'open')) return;
@@ -73,6 +92,10 @@ try {
         pc.ondatachannel = ({channel}) => {
           window.result.remoteChannels.push(channel.label);
           if (!requested) {window.result.failure = 'unexpected native-created channel'; return;}
+          if (production) {
+            if (channel.label === MEDIA_CAP_PROTOCOL) channel.addEventListener('message', bind);
+            return;
+          }
           channel.binaryType = 'arraybuffer';
           if (channel.label === MEDIA_CAP_PROTOCOL) {
             if (!channel.ordered || channel.maxRetransmits !== null || channel.maxPacketLifeTime !== null)
@@ -117,8 +140,15 @@ try {
           if (![0x81, 0x82].includes(reliable[0]) || size > 1024) {window.result.failure = 'production reliable WS invalid'; return;}
           if (reliable.length < header + size) return;
           if (reliable[0] === 0x81) {
-            ready = decodeMediaControl(new TextDecoder().decode(reliable.subarray(header, header + size)));
-            if (ready.kind !== 'ready' || (hello && ready.peer !== hello.peer)) {window.result.failure = 'production binding invalid'; return;}
+            const text = new TextDecoder().decode(reliable.subarray(header, header + size));
+            if (!ready) {
+              ready = decodeMediaControl(text);
+              if (ready.kind !== 'ready' || (hello && ready.peer !== hello.peer)) {window.result.failure = 'production binding invalid'; return;}
+            } else {
+              const control = JSON.parse(text);
+              if (control.type !== 'pong' || control.id !== 42) {window.result.failure = 'production reliable text differs'; return;}
+              window.result.reliableText++;
+            }
           } else {
             const control = decodeMediaWsFrame(reliable.subarray(0, header + size));
             if (control.flags !== 4 || control.data.join(',') !== '9,8,7') {window.result.failure = 'production reliable control differs'; return;}
@@ -136,7 +166,7 @@ try {
       }, {requested, production});
       await page.waitForFunction(() => window.result.mainEcho || window.result.failure, null, {timeout: 15000});
       if (!legacyNative && requested) await page.waitForFunction((production) =>
-        (window.result.media.length === 2 && (!production || window.result.reliableControl === 1)) || window.result.failure,
+        (window.result.media.length === 2 && (!production || (window.result.reliableControl === 1 && window.result.reliableText === 1))) || window.result.failure,
         production, {timeout: 10000});
       else await page.waitForTimeout(200);
       await signalChain;

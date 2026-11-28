@@ -40,3 +40,7 @@ mod windows_worker_host;
 
 #[path = "../protocol/rust/clipboard_wire.rs"]
 mod clipboard_wire;
+
+#[allow(dead_code)]
+#[path = "../protocol/rust/media_lane.rs"]
+mod media_wire;

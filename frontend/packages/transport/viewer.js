@@ -367,6 +367,7 @@ export async function connectViewer(productID, recovery) {
         link = {
           ...resumed,
           get path() { return resumed.path; },
+          get mediaAvailable() { return resumed.mediaAvailable; },
           signalControl: control,
           async close() {
             resumed.close();

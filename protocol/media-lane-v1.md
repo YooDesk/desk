@@ -43,6 +43,8 @@ flags=0 表示普通视频，1 表示关键可靠消息，3 表示可靠且取�
 音频/光标消息，epoch=0、createdAtMs=0。不允许其他值。
 
 Backend 必须发送 FIN=1、无扩展、无掩码的单条 WS 帧；不允许 fragment/continuation。
+非二进制业务控制可使用最多 1024 字节的 UTF-8 text 帧，沿原可靠流转发；
+ping/pong/close 也保持 RFC6455 控制帧约束及可靠转发。它们不进入媒体重组。
 媒体接收端重组的是原始 WS 帧（含原 WS 头和 envelope），完成后验证并交给
 上层 opaque payload。原可靠流上的控制数据不与独立媒体字节混入同一个 WS
 解析器；不能把两个有独立顺序的字节载体混写给现有 parser。

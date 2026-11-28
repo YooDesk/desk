@@ -939,8 +939,10 @@ pub async fn stream_ws(
         )
         .into_response();
     }
-    // 只回选固定业务子协议；绝不回显客户端提交的 `raccess.ticket.*` 候选。
-    ws.protocols([BUSINESS_STREAM_PROTOCOL])
+    let media = headers.get("sec-websocket-protocol").and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(',').any(|protocol| protocol.trim() == crate::media_wire::WS_PROTOCOL));
+    // 仍先完成原票据与资源认证；绝不回显 ticket 候选。
+    ws.protocols([crate::media_wire::WS_PROTOCOL, BUSINESS_STREAM_PROTOCOL])
         .max_frame_size(16 << 20)
         .on_upgrade(move |socket| async move {
             // A failed HTTP upgrade must never count as an attached viewer.
@@ -952,8 +954,11 @@ pub async fn stream_ws(
             tokio::select! {
                 biased;
                 _ = session.closed() => {}
-                _ = run_stream(socket, session.clone(), receiver, cursors, audio, format) => {}
+                _ = run_stream(socket, session.clone(), receiver, cursors, audio, format, media) => {}
             }
+            // 新媒体流允许同业务会话内重开视频；宽限只延迟无流资源回收，
+            // 不延长业务授权或动态租期，旧可靠流保持原行为。
+            if media { tokio::time::sleep(Duration::from_secs(5)).await; }
             // 页面卸载时DELETE可能丢失或恰遇CSRF轮换；流断开由服务端回收。
             // 关闭包含原生I/O，不能阻塞Tokio网络线程。
             if let Err(error) =
@@ -1135,8 +1140,10 @@ async fn run_stream(
     mut cursors: broadcast::Receiver<Arc<Vec<u8>>>,
     mut audio: broadcast::Receiver<Arc<Vec<u8>>>,
     format: Option<Arc<Vec<u8>>>,
+    media: bool,
 ) {
     use protobuf::Message as _;
+    let mut wire = super::media_lane::StreamWire::new(media);
     let mut waiting_key = true;
     let mut last_pts = -1i64;
     let mut last_refresh = std::time::Instant::now() - std::time::Duration::from_secs(1);
@@ -1144,7 +1151,8 @@ async fn run_stream(
     let mut refresh_tick = tokio::time::interval(std::time::Duration::from_millis(50));
     refresh_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     if let Some(format) = format {
-        if super::send_ws_message(&mut socket, Message::Binary((*format).clone().into()))
+        let Ok(format) = wire.reliable(&format) else { return; };
+        if super::send_ws_message(&mut socket, format)
             .await
             .is_err()
         {
@@ -1159,7 +1167,8 @@ async fn run_stream(
                     last_refresh = std::time::Instant::now();
                     waiting_key = true;
                     frames = frames.resubscribe();
-                    if super::send_ws_message(&mut socket, Message::Text("{\"type\":\"video_reset\"}".into())).await.is_err() { break; }
+                    let Ok(reset) = wire.reset() else { break; };
+                    if super::send_ws_message(&mut socket, reset).await.is_err() { break; }
                     if refresh_video(&session).await.is_err() { break; }
                 }
             }
@@ -1187,7 +1196,8 @@ async fn run_stream(
                                 last_refresh = std::time::Instant::now();
                                 waiting_key = true;
                                 frames = frames.resubscribe();
-                                if super::send_ws_message(&mut socket, Message::Text("{\"type\":\"video_reset\"}".into())).await.is_err() { break; }
+                                let Ok(reset) = wire.reset() else { break; };
+                                if super::send_ws_message(&mut socket, reset).await.is_err() { break; }
                                 refresh_video(&session).await
                             }
                             Ok(StreamControl::Ping { id }) => {
@@ -1220,7 +1230,8 @@ async fn run_stream(
                         if waiting_key && (!key || pts <= last_pts) { continue; }
                         waiting_key = false;
                         last_pts = pts;
-                        if super::send_ws_message(&mut socket, Message::Binary((*frame).clone().into()))
+                        let Ok(frame) = wire.video(&frame, key) else { break; };
+                        if super::send_ws_message(&mut socket, frame)
                             .await
                             .is_err()
                         {
@@ -1231,7 +1242,8 @@ async fn run_stream(
                         // 预测帧丢失后不能继续转发旧链；从新 IDR 恢复。
                         waiting_key = true;
                         frames = frames.resubscribe();
-                        if super::send_ws_message(&mut socket, Message::Text("{\"type\":\"video_reset\"}".into())).await.is_err() { break; }
+                        let Ok(reset) = wire.reset() else { break; };
+                        if super::send_ws_message(&mut socket, reset).await.is_err() { break; }
                         if refresh_video(&session).await.is_err() { break; }
                         continue;
                     }
@@ -1241,7 +1253,8 @@ async fn run_stream(
             cursor = cursors.recv() => {
                 match cursor {
                     Ok(message) => {
-                        if super::send_ws_message(&mut socket, Message::Binary((*message).clone().into()))
+                        let Ok(message) = wire.reliable(&message) else { break; };
+                        if super::send_ws_message(&mut socket, message)
                             .await
                             .is_err()
                         {
@@ -1255,7 +1268,10 @@ async fn run_stream(
             }
             audio = audio.recv() => {
                 match audio {
-                    Ok(bytes) => if super::send_ws_message(&mut socket, Message::Binary((*bytes).clone().into())).await.is_err() { break; },
+                    Ok(bytes) => {
+                        let Ok(message) = wire.reliable(&bytes) else { break; };
+                        if super::send_ws_message(&mut socket, message).await.is_err() { break; }
+                    },
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 }

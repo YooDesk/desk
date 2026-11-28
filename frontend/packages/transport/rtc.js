@@ -1,6 +1,7 @@
 import { dataChannelMux, bindMux } from './channel.js';
 import { RemoteHTTP, validateContext } from './http.js';
-import { RemoteSocket } from './socket.js';
+import { MediaPeer } from './media-peer.js';
+import { openMediaSocket } from './media-socket.js';
 
 export class ConnectivityError extends Error {}
 
@@ -13,6 +14,7 @@ export async function connectRTC({
   grant,
   getGrant,
   acceptCarrier,
+  enableMedia = true,
   timeoutMs = 15000,
   onDiagnostic,
   signal,
@@ -21,6 +23,7 @@ export async function connectRTC({
   if (!configuration || !signaling || typeof signaling.onClose !== 'function' || timeoutMs <= 0)
     throw new TypeError('explicit RTC configuration and signaling required');
   const pc = new RTCPeerConnection(configuration);
+  const mediaPeer = enableMedia ? new MediaPeer(pc) : null;
   const started = performance.now();
   const progress = { phase: 'created', local: 0, remote: 0, errors: 0 };
   const snapshot = async (phase) => {
@@ -43,7 +46,7 @@ export async function connectRTC({
   const label = acceptCarrier ? 'raccess.resume.v1' : 'raccess.data.v2';
   const channel = pc.createDataChannel(label, {
     ordered: true,
-    protocol: label,
+    protocol: label + (enableMedia ? '+media1' : ''),
   });
   let resolve;
   let reject;
@@ -66,6 +69,7 @@ export async function connectRTC({
   };
   const closePeer = () => {
     cleanup();
+    mediaPeer?.close();
     pc.close();
   };
   const selectedPair = async () => {
@@ -100,6 +104,7 @@ export async function connectRTC({
     if (done) {
       cleanup();
       mux?._close();
+      mediaPeer?.close();
       pc.close();
       return;
     }
@@ -107,6 +112,7 @@ export async function connectRTC({
     done = true;
     cleanup();
     channel.close();
+    mediaPeer?.close();
     pc.close();
     reject(error);
   };
@@ -165,11 +171,12 @@ export async function connectRTC({
           unsubscribeLocal();
           clearTimeout(timer);
           signal?.removeEventListener('abort', abort);
-          resolve({ selectedPair, close: closePeer });
+          resolve({ selectedPair, mediaPeer, close: closePeer });
           return;
         }
         mux = dataChannelMux(channel, () => {
           cleanup();
+          mediaPeer?.close();
           pc.close();
         });
         // 握手期间可能已经续租；绑定前交接原续租维护，使用已确认的最新 grant。
@@ -184,13 +191,15 @@ export async function connectRTC({
         resolve({
           mux,
           http: new RemoteHTTP(mux, context),
+          get mediaAvailable() { return mediaPeer?.available === true; },
           openSocket(url, protocols) {
-            return new RemoteSocket(this.http, url, protocols);
+            return openMediaSocket(this.http, url, protocols, mediaPeer);
           },
           leaseVersion,
           close() {
             cleanup();
             mux._close();
+            mediaPeer?.close();
             pc.close();
           },
           selectedPair,
