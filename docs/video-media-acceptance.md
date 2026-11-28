@@ -645,3 +645,28 @@ API gap noted above, but runtime v2 capability advertisement is still disabled.
 DLL release rebuild also passed (v2-strict-dll-build.log); existing build warnings
 remain. Product v2 negotiation, stream-ledger ownership and real network receipts
 are not enabled. No live FPS measurement was performed for this bridge-only change.
+
+
+### V2 capability codec and browser channel manager (2026-11-29)
+
+V2 capability control codecs now exist in both Rust and JavaScript. They enforce
+exact fields, duplicate/escaped-duplicate rejection, nonzero peer/nonce, fixed
+200 ms profile, u64 decimal IDs and valid required-parent semantics. A new shared
+`protocol/media-control-v2-vectors.json` contains 56 valid/invalid cases, including
+v1 rejection and exact IDs above JavaScript's safe integer range. Seven copies of
+the vectors and Rust source are byte-identical; historical v1 assets are unchanged.
+
+The separate unadvertised `media-peer-v2.js` binds only v2 capability/critical/normal
+channels, validates all envelope identity/dependency fields against fragments, and
+passes drop receipts to a required synchronous stream-enqueue callback before
+later picture delivery. Callback failure closes the affected flow without handing
+the retained picture to the decoder. V1 channels and 400 ms substitution are rejected.
+A strict full-WS v2 boundary decoder preserves complete opaque payloads.
+
+Verification: frontend full suites Gateway129, Desk94, Webservice224, SSH42, RDP42,
+VNC42 (573 total), zero skipped. Rust no-default-features library suites on the
+explicit Windows target: Desk135, Connector85, zero skipped. Both languages passed
+the same 56 control vectors. Browser channel tests use synthetic channels; these
+are not real WebRTC/network-loss evidence. Product entry points do not import the
+new peer yet. Native v2 channel provisioning, host stream envelope/classifier/ledger
+wiring, reliable receipt forwarding, fallback and real loss acceptance remain pending.
