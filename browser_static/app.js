@@ -837,10 +837,20 @@
     state.waitingKey = true;
     ws.binaryType = 'arraybuffer';
     ws.addEventListener('mediareset', function () {
-      if (state.stream === ws && generation === connectionGeneration) { resetDecoder(); }
+      if (state.stream === ws && generation === connectionGeneration) {
+        var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
+        diagnostic.mediaEpoch = ws.mediaEpoch;
+        diagnostic.mediaResets = (diagnostic.mediaResets || 0) + 1;
+        resetDecoder();
+      }
     });
-    ws.addEventListener('mediagap', function () {
-      if (state.stream === ws && generation === connectionGeneration) { refreshVideo(); }
+    ws.addEventListener('mediagap', function (event) {
+      if (state.stream === ws && generation === connectionGeneration) {
+        var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
+        diagnostic.mediaGaps = (diagnostic.mediaGaps || 0) + 1;
+        diagnostic.lastMediaGap = event.detail?.reason || 'unknown';
+        refreshVideo();
+      }
     });
     ws.onmessage = function (event) {
       if (state.stream !== ws || generation !== connectionGeneration) { return; }
@@ -869,6 +879,8 @@
         signal.removeEventListener('abort', cancelled);
         if (state.stream !== ws || generation !== connectionGeneration) { ws.close(); reject(new DOMException('连接已取消', 'AbortError')); return; }
         opened = true;
+        var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
+        diagnostic.mediaLane = ws.media === true;
         lastPong = streamOpenedAt = performance.now();
         setStatus('已连接', 'active');
         updateReadonlyControl();
@@ -888,6 +900,8 @@
       if (signal.aborted) { cancelled(); }
     }); } catch (error) {
       if (ws.media && !reliableOnly && !signal.aborted && generation === connectionGeneration && state.stream === ws) {
+        var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
+        diagnostic.mediaFallbacks = (diagnostic.mediaFallbacks || 0) + 1;
         mediaDisabled = true;
         state.stream = null; ws.close(); resetDecoder();
         // 每次取得新票据，只重开视频流；不删除业务会话或重放输入/文件。
@@ -900,6 +914,8 @@
   function recoverMediaStream(url, generation) {
     if (mediaRecoveryController || !connectionWanted || generation !== connectionGeneration) { return; }
     var controller = mediaRecoveryController = new AbortController();
+    var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
+    diagnostic.mediaFallbacks = (diagnostic.mediaFallbacks || 0) + 1;
     mediaDisabled = true;
     var deadline = setTimeout(function () { controller.abort(); }, 4500);
     state.stream = null;

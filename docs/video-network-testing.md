@@ -95,3 +95,36 @@ python scripts/video_network_compare.py artifacts/baseline/report.json artifacts
 该回环测试不是桌面验收；真实桌面结果另行归档，并与动态窗口改动前的
 相同场景逐阶段比较。随机丢包验收须使用控制真实网络包的环境或实际 UDP
 媒体载体，当前工具不能替代这一项。
+
+## P3：实际 UDP 媒体与授权桌面
+
+从 Gateway 仓库运行 `scripts/desk_acceptance/start.py --media-fps`，指定
+当前 Gateway、Connector、WebService 和 Desk DLL 的路径。`--media-path`
+支持 `stun`、`turn`、`resume`；默认目标 144 FPS、40 Mbps。保持实体显示器
+开启并唤醒，运行期间避免更改前台桌面。30 秒测量前预热 12 秒，颜色读回
+放在帧率测量之后，避免 canvas 读回改变源动画的栅格化性能。
+
+测试只操作自己启动的临时进程和具名动画窗口，使用实际登录和邀请授权。
+`media-fps.json` 是结果，`media-builds.json` 记录实际二进制及测试源码摘要。
+运行目录还含临时授权材料，不能整目录提交。进程退出码与 `passed` 都应检查。
+
+`YOODESK_MEDIA_SECONDS` 可选 5–120 秒，默认 30；短测不能代替 30 秒基线。
+`resume` 在初始帧率测量后执行 STUN→WSS→STUN，验证业务会话身份不变。
+媒体失败回退后，本页保持可靠视频，这是当前明确策略。
+
+设置 `YOODESK_MEDIA_UDP_DROP=1` 时，STUN 测试通过固定两端的加密 UDP
+代理运行，双向候选改写避免旁路；健康测量之后全丢包 800 ms，再验证恢复。
+进一步设置 `YOODESK_MEDIA_UDP_RANDOM=5` 可运行固定种子 1 的 5% UDP
+随机丢包阶段，同时通过生产 SDK 发送桌面查询。报告包含实际转发/丢弃计数。
+全丢包期间预先排入解码器的帧仍可能输出，网络中断以代理计数为准。
+这些配置目前不模拟带宽或延迟，也不声称是跨公网测试。
+
+可先从 Desk 仓库独立校准原生 SCTP 字节恢复：
+
+```powershell
+node scripts/webrtc_packet_loss_probe.mjs ../connector/target/debug/examples/media_capability_probe.exe artifacts/media-p3/udp-proxy-loss-calibration.json
+node --test scripts/udp_ice_proxy.test.mjs
+```
+
+不要依赖当前 Edge 的 CDP `packetLoss` 配置作为实际丢包证据：校准已发现
+设置成功但 DataChannel 仍完整交付。保留失败报告，使用上述实际 UDP 代理。
