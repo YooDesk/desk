@@ -227,3 +227,17 @@ FPS为计数窗口中的实数，门槛为 `max(target*0.985,target-2)`；默认
 至少142。低目标不再使用ceil把相对容差抹成零，例如30允许至少29.55。
 报告明确给出minimumDecodedFps，门槛实现SHA256写入media-builds.json，独立
 3项回归检查144边界、8秒窗口少一帧和全部合法目标的两项容差约束。
+
+### 非参考帧与NVENC能力查询
+
+`YOODESK_NVENC_NONREF_P=1` 是默认关闭的编码实验，必须配合真实NAL诊断
+检查输出，不能将av_opt_set成功当硬件能力。`vclRefBytes[0]`只计非参考VCL，
+`nonReferencePieces`只计无其他参考VCL的piece；均不是完整slice语法/可丢帧
+证明。新manifest记录请求的FPS/码率和两个实验布尔值，不输出完整环境变量。
+
+Windows x64先准备固定hwcodec树，再运行
+`cmd /d /c scripts\build_nvenc_capabilities.cmd` 和
+`artifacts\media-p3\nvenc-capabilities.exe`。工具只查询主输出所属NVIDIA适配器
+的H.264驱动能力；输出每个cap的status/value，查询失败不能冒充value=0的
+不支持。适配器选择不唯一则拒绝，不记录名称/LUID/会话凭据。结果不是编码、
+解码、画质或LTR恢复实测，不作为P4完成标志。

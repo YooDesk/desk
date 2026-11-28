@@ -15,22 +15,35 @@ struct NalDiagnostics {
     bytes: u64,
     unknown: u64,
     nal_bytes: [u64; 32],
+    vcl_ref_bytes: [u64; 4],
+    non_reference_pieces: u64,
+    reference_pieces: u64,
+}
+
+#[derive(Default)]
+struct NalCounts {
+    by_type: [u64; 32],
+    by_vcl_ref: [u64; 4],
 }
 
 // 只统计，不改编码数据。未知或 Annex B/AVCC 歧义输入不作 NAL 类型推断。
-fn h264_nal_bytes(data: &[u8]) -> Option<[u64; 32]> {
+fn h264_nal_bytes(data: &[u8]) -> Option<NalCounts> {
     fn prefix(data: &[u8], at: usize) -> usize {
         if data.get(at..at.saturating_add(4)) == Some(&[0,0,0,1]) {4}
         else if data.get(at..at.saturating_add(3)) == Some(&[0,0,1]) {3} else {0}
     }
-    fn add(counts: &mut [u64; 32], nal: &[u8]) -> Option<()> {
+    fn add(counts: &mut NalCounts, nal: &[u8]) -> Option<()> {
         let header = *nal.first()?;
         if header & 0x80 != 0 || header & 31 == 0 { return None; }
-        counts[(header & 31) as usize] += nal.len() as u64;
+        let kind = (header & 31) as usize;
+        let reference = ((header >> 5) & 3) as usize;
+        if kind == 5 && reference == 0 { return None; }
+        counts.by_type[kind] += nal.len() as u64;
+        if (1..=5).contains(&kind) { counts.by_vcl_ref[reference] += nal.len() as u64; }
         Some(())
     }
     if data.is_empty() { return None; }
-    let mut avcc = [0; 32];
+    let mut avcc = NalCounts::default();
     let mut at = 0;
     let avcc_ok = (|| {
         while at < data.len() {
@@ -44,7 +57,7 @@ fn h264_nal_bytes(data: &[u8]) -> Option<[u64; 32]> {
     })().is_some();
     if prefix(data, 0) == 0 { return avcc_ok.then_some(avcc); }
     if avcc_ok { return None; }
-    let mut counts = [0; 32];
+    let mut counts = NalCounts::default();
     at = 0;
     while at < data.len() {
         let start = prefix(data, at);
@@ -61,17 +74,22 @@ fn h264_nal_bytes(data: &[u8]) -> Option<[u64; 32]> {
 impl StreamWire {
     pub fn new(enabled: bool) -> Self { Self {enabled, epoch:0, bootstrap_pts:None,
         nal_diagnostics: std::env::var_os("YOODESK_H264_NAL_DIAGNOSTICS").map(|_| NalDiagnostics {
-            reported:std::time::Instant::now(),frames:0,bytes:0,unknown:0,nal_bytes:[0;32]})} }
+            reported:std::time::Instant::now(),frames:0,bytes:0,unknown:0,nal_bytes:[0;32],
+            vcl_ref_bytes:[0;4],non_reference_pieces:0,reference_pieces:0})} }
 
     pub fn observe_h264(&mut self, bytes: &[u8]) {
         let Some(stats) = &mut self.nal_diagnostics else { return; };
         stats.frames += 1; stats.bytes += bytes.len() as u64;
         if let Some(counts) = h264_nal_bytes(bytes) {
-            for (total, count) in stats.nal_bytes.iter_mut().zip(counts) { *total += count; }
+            if counts.by_vcl_ref[1..].iter().any(|&n| n>0) { stats.reference_pieces += 1; }
+            else if counts.by_vcl_ref[0]>0 { stats.non_reference_pieces += 1; }
+            for (total, count) in stats.nal_bytes.iter_mut().zip(counts.by_type) { *total += count; }
+            for (total, count) in stats.vcl_ref_bytes.iter_mut().zip(counts.by_vcl_ref) { *total += count; }
         } else { stats.unknown += 1; }
         if stats.reported.elapsed() >= std::time::Duration::from_secs(1) {
             eprintln!("h264_nal_stats {}", serde_json::json!({"frames":stats.frames,"bytes":stats.bytes,
-                "unknownFrames":stats.unknown,"nalBytes":stats.nal_bytes}));
+                "unknownFrames":stats.unknown,"nalBytes":stats.nal_bytes,"vclRefBytes":stats.vcl_ref_bytes,
+                "nonReferencePieces":stats.non_reference_pieces,"referencePieces":stats.reference_pieces}));
             stats.reported = std::time::Instant::now();
         }
     }
@@ -126,13 +144,23 @@ mod tests {
     fn nal_diagnostics_count_filler_without_rewriting_or_guessing_framing() {
         let annex = [0,0,0,1,0x41,7,8,0,0,1,0x0c,0xff,0xff,0x80];
         let counts = h264_nal_bytes(&annex).unwrap();
-        assert_eq!(counts[1],3); assert_eq!(counts[12],4);
-        assert_eq!(h264_nal_bytes(&[0,0,0,3,0x41,7,8]).unwrap()[1],3);
+        assert_eq!(counts.by_type[1],3); assert_eq!(counts.by_type[12],4);
+        assert_eq!(counts.by_vcl_ref,[0,0,3,0]);
+        assert_eq!(h264_nal_bytes(&[0,0,0,3,0x41,7,8]).unwrap().by_type[1],3);
         for invalid in [&[][..], &[0,0,1][..], &[0,0,0,2,0x41][..], &[0,0,1,0x80][..]] {
             assert!(h264_nal_bytes(invalid).is_none());
         }
         let mut ambiguous = vec![0,0,1,2,0x41]; ambiguous.resize(262,0xff);
         assert!(h264_nal_bytes(&ambiguous).is_none());
+    }
+    #[test]
+    fn non_reference_vcl_is_not_confused_with_metadata_or_invalid_idr() {
+        let nonref = h264_nal_bytes(&[0,0,1,0x01,0x80,0,0,1,0x06,0x80]).unwrap();
+        assert_eq!(nonref.by_vcl_ref,[2,0,0,0]);
+        let mixed = h264_nal_bytes(&[0,0,1,0x01,0x80,0,0,1,0x21,0x80]).unwrap();
+        assert_eq!(mixed.by_vcl_ref,[2,2,0,0]);
+        assert_eq!(h264_nal_bytes(&[0,0,1,0x65,0x80]).unwrap().by_vcl_ref,[0,0,0,2]);
+        assert!(h264_nal_bytes(&[0,0,1,0x05,0x80]).is_none());
     }
     fn parsed(message: Message) -> (u8,u32,u64,Vec<u8>) {
         let Message::Binary(bytes) = message else { panic!("binary expected") };

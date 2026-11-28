@@ -152,6 +152,7 @@ def patch_nvenc_filler_bandwidth(tree):
     """Keep the SDK bitrate ceiling without padding simple H.264 images to CBR."""
     source = tree / "cpp/common/util.cpp"
     text = source.read_text(encoding="utf-8")
+    text = text.replace('#include <limits>', '#include <limits>\n#include <cstdlib>', 1)
     anchor = '  std::vector<CodecOptions> codecs = {'
     if text.count(anchor) != 1:
         raise RuntimeError("Review NVENC bounded-VBR initialization")
@@ -160,6 +161,14 @@ def patch_nvenc_filler_bandwidth(tree):
   if (name == "h264_nvenc" && rc == RC_CBR) {
     rc = RC_VBR;
     c->rc_max_rate = c->bit_rate;
+  }
+  // Explicit experiment only. Actual reference headers and decode tests decide
+  // whether this device can use discardable pictures; accepting an option is not proof.
+  const char *nonref = std::getenv("YOODESK_NVENC_NONREF_P");
+  if (name == "h264_nvenc" && nonref && strcmp(nonref, "1") == 0 &&
+      av_opt_set_int(c->priv_data, "nonref_p", 1, 0) < 0) {
+    LOG_ERROR(std::string("NVENC non-reference P option unavailable"));
+    return false;
   }
 ''' + anchor, 1)
     anchor = '''    if (name.find("qsv") != std::string::npos) {
@@ -171,6 +180,16 @@ def patch_nvenc_filler_bandwidth(tree):
       c->rc_max_rate = c->bit_rate;
     }''', 1)
     source.write_bytes(text.encode("utf-8"))
+    for relative, call, name in [
+        ("cpp/ffmpeg_vram/ffmpeg_vram_encode.cpp", "util_encode::set_rate_control(c_, encoder_->name_, RC_CBR, -1)", "encoder_->name_"),
+        ("cpp/ffmpeg_ram/ffmpeg_ram_encode.cpp", "util_encode::set_rate_control(c_, name_, rc_, q_)", "name_"),
+    ]:
+        path = tree / relative
+        body = path.read_text(encoding="utf-8")
+        if body.count(call + ";") != 1:
+            raise RuntimeError("Review NVENC rate-control error propagation: " + relative)
+        body = body.replace(call + ";", 'if (!' + call + ' && ' + name + ' == "h264_nvenc") return false;', 1)
+        path.write_bytes(body.encode("utf-8"))
 
 
 def patch_interactive_latency(tree):
