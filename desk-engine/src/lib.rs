@@ -38,6 +38,7 @@ mod video_bridge;
 mod video_codec;
 mod video_window;
 mod video_feedback;
+mod video_metrics;
 #[cfg(windows)]
 mod video_capture_priority { include!("../../scripts/video_capture_priority.rs"); }
 #[cfg(test)]

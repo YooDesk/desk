@@ -17,6 +17,7 @@ struct Cache {
     last_cursor: Option<Vec<u8>>,
     pending: crate::video_window::Window,
     feedback: crate::video_feedback::Feedback,
+    metrics: crate::video_metrics::Metrics,
     epoch: Instant,
     last_pts: i64,
     refresh_at: Instant,
@@ -124,6 +125,7 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
             last_cursor: None,
             pending: crate::video_window::Window::default(),
             feedback: crate::video_feedback::Feedback::default(),
+            metrics: crate::video_metrics::Metrics::default(),
             epoch: Instant::now(),
             last_pts: -1,
             refresh_at: Instant::now(),
@@ -197,12 +199,27 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
                         if c.closed { break; }
                         let oldest = c.pending.oldest();
                         let (sample, stalled) = c.feedback.tick(oldest, Instant::now());
+                        let summary = c.metrics.summary();
+                        let (frames, bytes, blocked) = c.pending.usage();
+                        let (acked_frames, acked_bytes) = (c.metrics.frames, c.metrics.bytes);
                         drop(c);
                         let mut qos = librustdesk::video_service::VIDEO_QOS.lock().unwrap();
                         if let Some(delay) = sample { qos.user_network_delay(conn, delay); }
                         if let Some(elapsed) = stalled { qos.user_delay_response_elapsed(conn, elapsed); }
                         if std::env::var_os("YOODESK_VIDEO_QOS_DIAGNOSTICS").is_some() {
                             eprintln!("Desk video QoS: conn={conn} fps={} ack_delay_ms={sample:?} stalled_ms={stalled:?}", qos.fps());
+                        }
+                        if std::env::var_os("YOODESK_VIDEO_METRICS").is_some() {
+                            eprintln!("Desk video metrics: {}", serde_json::json!({
+                                "v": 1, "conn": conn, "fpsTarget": qos.fps(), "encoderTargetKbps": qos.bitrate(),
+                                "atMs": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
+                                "inflightFrames": frames, "inflightBytes": bytes, "blocked": blocked,
+                                "ackedFrames": acked_frames, "ackedBytes": acked_bytes,
+                                "samples": summary.samples, "sourceAckP50Ms": summary.p50_ms,
+                                "sourceAckP95Ms": summary.p95_ms, "sourceAckMaxMs": summary.max_ms,
+                                "ackGapP95Ms": summary.gap_p95_ms, "ackGapMaxMs": summary.gap_max_ms,
+                                "stalledMs": stalled,
+                            }));
                         }
                         continue;
                     },
@@ -290,7 +307,9 @@ pub fn ack(conn: i32, pts: i64) -> i32 {
         return YD_OK;
     };
     let display = c.display;
-    c.feedback.ack(ack.at, Instant::now());
+    let now = Instant::now();
+    c.feedback.ack(ack.at, now);
+    c.metrics.ack(ack.at, now, ack.frames, ack.bytes);
     drop(c);
     if ack.release_sdk {
         librustdesk::video_service::notify_video_frame_fetched(display as usize, conn, None);

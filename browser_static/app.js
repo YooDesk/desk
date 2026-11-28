@@ -1176,6 +1176,26 @@
     return null;
   }
 
+  // 输出间隔只描述解码节奏；静止画面没有输出不代表网络卡顿。
+  var videoOutputGaps = [];
+  var lastVideoOutputAt = null;
+  function recordVideoOutput(now) {
+    if (lastVideoOutputAt !== null) {
+      if (videoOutputGaps.length === 256) { videoOutputGaps.shift(); }
+      videoOutputGaps.push(Math.max(0, now - lastVideoOutputAt));
+    }
+    lastVideoOutputAt = now;
+  }
+  function videoOutputSummary(now) {
+    var sorted = videoOutputGaps.slice().sort(function (a, b) { return a - b; });
+    return {
+      samples: sorted.length,
+      p95Ms: sorted.length ? sorted[Math.ceil(sorted.length * 0.95) - 1] : null,
+      maxMs: sorted.length ? sorted[sorted.length - 1] : null,
+      sinceLastMs: lastVideoOutputAt === null ? null : Math.max(0, now - lastVideoOutputAt)
+    };
+  }
+
   function ensureDecoder(width, height, firstFrame) {
     var codec = firstFrame ? codecStringFromSps(findSps(firstFrame)) : null;
     if (!codec && !state.decoder) { return null; }
@@ -1214,6 +1234,7 @@
           __obs.lastDecodedPts = pts;
           __obs.decodeMs = submitted === undefined ? null : performance.now() - submitted;
           state.stats.frames += 1;
+          recordVideoOutput(performance.now());
           ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
           if (!state.hasVideoFrame) { focusDeskKeyboard(); }
           state.hasVideoFrame = true;
@@ -1324,6 +1345,7 @@
     var elapsed = (now - state.stats.since) / 1000;
     var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
     diagnostic.fps = state.stats.frames / elapsed;
+    diagnostic.decodeOutputGaps = videoOutputSummary(now);
     diagnostic.bitrateMbps = state.stats.bytes * 8 / elapsed / 1000000;
     state.stats.frames = 0;
     state.stats.bytes = 0;

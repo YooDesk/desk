@@ -1,5 +1,7 @@
 # RustDesk QoS adaptation
 
+后续开发顺序和验收条件见 [视频弱网开发计划](video-network-plan.md)。
+
 The configured capture ceiling remains 144 FPS. Capture pacing and encoder quality
 continue to use the pinned RustDesk `VIDEO_QOS` controller. The encoder's nominal
 FPS remains the configured ceiling so temporary capture throttling does not

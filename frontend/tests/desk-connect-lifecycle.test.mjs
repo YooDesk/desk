@@ -19,6 +19,8 @@ function fixture(){
     disconnect:()=>{state.sessionId=null;state.stream=null;return Promise.resolve();},
     request:async(method,url)=>{requests.push({method,url});if(method==='POST'&&url==='/desk/sessions/'){serial+=1;if(serial===1){entered();await gate;}return {business_session_id:`s${serial}`};}return {};},
   });
+  const metricsStart=source.indexOf('  var videoOutputGaps = [];');
+  vm.runInContext(source.slice(metricsStart,source.indexOf('  function ensureDecoder(',metricsStart)),context);
   vm.runInContext(source.slice(start,end),context);
   const openEvents=context.openEvents;
   context.openEvents=async()=>{};context.waitForStream=async()=>{state.stream={readyState:1};};context.connectionWanted=true;

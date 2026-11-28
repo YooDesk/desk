@@ -15,7 +15,7 @@ pub struct Window {
     blocked: bool,
 }
 
-pub struct Ack { pub at: Instant, pub release_sdk: bool }
+pub struct Ack { pub at: Instant, pub release_sdk: bool, pub frames: usize, pub bytes: usize }
 
 impl Window {
     // SDK receive credit can advance after taking bounded ownership, before
@@ -40,14 +40,17 @@ impl Window {
         let index = self.pending.iter().position(|p| p.pts == pts && p.fetched)?;
         if self.pending.iter().take(index + 1).any(|p| !p.fetched) { return None; }
         let at = self.pending[index].at;
-        for _ in 0..=index { self.bytes -= self.pending.pop_front().unwrap().bytes; }
+        let mut bytes = 0;
+        for _ in 0..=index { bytes += self.pending.pop_front().unwrap().bytes; }
+        self.bytes -= bytes;
         let release_sdk = self.blocked && self.pending.len() < MAX_FRAMES && self.bytes < MAX_BYTES;
         if release_sdk { self.blocked = false; }
-        Some(Ack { at, release_sdk })
+        Some(Ack { at, release_sdk, frames: index + 1, bytes })
     }
 
     pub fn only(&self, pts: i64) -> bool { self.pending.len() == 1 && self.pending[0].pts == pts }
     pub fn oldest(&self) -> Option<Instant> { self.pending.front().map(|p| p.at) }
+    pub fn usage(&self) -> (usize, usize, bool) { (self.pending.len(), self.bytes, self.blocked) }
     pub fn clear(&mut self) { self.pending.clear(); self.bytes = 0; self.blocked = false; }
 }
 
