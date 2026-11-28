@@ -123,7 +123,7 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
             cursors: VecDeque::new(),
             last_key: None,
             last_cursor: None,
-            pending: crate::video_window::Window::default(),
+            pending: crate::video_window::Window::new(fps, bitrate / 1000),
             feedback: crate::video_feedback::Feedback::default(),
             metrics: crate::video_metrics::Metrics::default(),
             epoch: Instant::now(),
@@ -201,6 +201,8 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
                         let (sample, stalled) = c.feedback.tick(oldest, Instant::now());
                         let summary = c.metrics.summary();
                         let (frames, bytes, blocked) = c.pending.usage();
+                        let (budget, frame_limit, decoder_reserve) = (c.pending.budget_bytes(), c.pending.frame_limit(), c.pending.decoder_reserve());
+                        let pacing_budget = c.pending.pacing_budget_bytes();
                         let (acked_frames, acked_bytes) = (c.metrics.frames, c.metrics.bytes);
                         drop(c);
                         let mut qos = librustdesk::video_service::VIDEO_QOS.lock().unwrap();
@@ -214,12 +216,20 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
                                 "v": 1, "conn": conn, "fpsTarget": qos.fps(), "encoderTargetKbps": qos.bitrate(),
                                 "atMs": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
                                 "inflightFrames": frames, "inflightBytes": bytes, "blocked": blocked,
+                                "windowBudgetBytes": budget, "windowFrameLimit": frame_limit, "decoderReserveFrames": decoder_reserve,
+                                "windowPacingBudgetBytes": pacing_budget,
                                 "ackedFrames": acked_frames, "ackedBytes": acked_bytes,
                                 "samples": summary.samples, "sourceAckP50Ms": summary.p50_ms,
                                 "sourceAckP95Ms": summary.p95_ms, "sourceAckMaxMs": summary.max_ms,
                                 "ackGapP95Ms": summary.gap_p95_ms, "ackGapMaxMs": summary.gap_max_ms,
                                 "stalledMs": stalled,
                             }));
+                        }
+                        let bitrate = qos.bitrate();
+                        drop(qos);
+                        let released = shared.0.lock().unwrap().pending.set_bitrate(bitrate);
+                        if released {
+                            librustdesk::video_service::notify_video_frame_fetched(display as usize, conn, None);
                         }
                         continue;
                     },

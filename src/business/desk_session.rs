@@ -1472,10 +1472,9 @@ fn run_engine_loop(
                 let mut message = Message::new();
                 message.set_video_frame(video);
                 if let Ok(bytes) = message.write_to_bytes() {
-                    if session.frames.send(Arc::new(bytes)).is_err() {
-                        // 未打开网页流时释放首帧；订阅者加入会请求完整的新 IDR。
-                        let _ = engine.ack_video(engine_conn, pts);
-                    }
+                    // 无订阅者时不能伪造解码确认或污染基础耗时。
+                    // 原生窗口有界等待，订阅者加入会请求新的完整 IDR 并释放旧链。
+                    let _ = session.frames.send(Arc::new(bytes));
                 }
             }
             Ok(None) => {

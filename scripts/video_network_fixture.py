@@ -10,6 +10,7 @@ import time
 
 CHUNK = 4096
 DEFAULT_QUEUE_BYTES = 1 << 20
+PACING_BURST_BYTES = 4 * CHUNK
 
 
 def validate(phases):
@@ -100,6 +101,15 @@ class Fixture:
     def connection(self, pair):
         closed = threading.Event()
 
+        def wait_until(deadline):
+            # Windows 的 Event.wait 会受粗定时粒度影响。使用 Python 高分辨率
+            # sleep，并按绝对时间偿还迟醒；退出最多额外等待 20 ms。
+            while not self.stop.is_set() and not closed.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0: return False
+                time.sleep(min(remaining, .02))
+            return True
+
         def direction(source, dest, name):
             chunks = queue.Queue(self.queue_chunks)
 
@@ -132,9 +142,10 @@ class Fixture:
                     # 限速仅用于下行；延迟分别作用于两个方向，配置值为单向延迟。
                     rate = phase['mbps'] * 1_000_000 / 8 if name == 'down' else 0
                     deadline = max(received + phase['delay_ms'] / 1000, deadline)
-                    if self.stop.wait(max(0, deadline - time.monotonic())): break
+                    if wait_until(deadline): break
                     dest.sendall(data)
-                    deadline = max(deadline, time.monotonic()) + (len(data) / rate if rate else 0)
+                    deadline = (max(deadline, time.monotonic() - PACING_BURST_BYTES / rate) + len(data) / rate
+                                if rate else time.monotonic())
                     with self.lock: self.transferred[name] += len(data)
             except OSError:
                 if not self.stop.is_set(): closed.set()
@@ -155,6 +166,7 @@ class Fixture:
     def report(self):
         with self.lock:
             return {'v': 1, 'transport': 'tcp', 'packetLossSupported': False,
+                    'pacingVersion': 2, 'maxPacingBurstBytes': PACING_BURST_BYTES,
                     'startedAtMs': self.started_wall_ms,
                     'elapsedSeconds': None if self.started is None else time.monotonic() - self.started,
                     'activeConnections': len(self.connections), 'transferredBytes': dict(self.transferred),

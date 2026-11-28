@@ -16,6 +16,19 @@ python scripts/video_network_fixture.py --upstream-host 127.0.0.1 --upstream-por
 队列为 1 MiB，加两块 4 KiB 活动缓冲；同时连接上限为 16，不无限吸收积压。
 这些预算是测试网络的缓冲容量，不是生产窗口调优。
 
+当前 `pacingVersion=2` 使用绝对时间和有界 16 KiB 迟醒补偿，不把每块数据的
+调度迟醒持续累加成额外限速。Windows 上旧版 `Event.wait` 对 4 KiB 数据的
+6.55 ms 等待可能接近 15.6 ms：旧夹具配置 5 Mbps 时，饱和实测约 2.10 Mbps。
+旧结果保留为调试证据；不得与修正版结果直接比较或当作准确的 5 Mbps 验收。
+比较工具会拒绝不同 `pacingVersion`，两种生产实现须使用同一校准夹具重跑。
+
+```powershell
+python scripts/video_network_calibrate.py --output artifacts/network-calibration.json
+```
+
+校准用 1 MiB 已知字节验证完整性和饱和吞吐，要求实际速率在 4.5–5.5 Mbps
+之间。该容差覆盖单个有界突发和调度误差，不能用于掩盖两倍的限速偏差。
+
 ## 指标
 
 设置 `YOODESK_VIDEO_METRICS=1` 后，原生桥接每秒输出一条
@@ -25,14 +38,23 @@ python scripts/video_network_fixture.py --upstream-host 127.0.0.1 --upstream-por
 - `fpsTarget`、`encoderTargetKbps`：SDK 的目标，不是已实现的吞吐。
 - `inflightFrames`、`inflightBytes`、`blocked`：未获解码确认的画面和额度阻塞。
 - `ackedFrames`、`ackedBytes`：累计确认；累积 ACK 可以一次释放多帧。
-- `sourceAckP50Ms/P95Ms/MaxMs`：最近至多 256 次源帧到解码 ACK 的耗时。
+- `sourceAckP50Ms/P95Ms/MaxMs`：最近至多 256 次编码后 SDK 投递到解码 ACK 的耗时。
 - `ackGapP95Ms/MaxMs`：最近至多 256 个确认间隔；返回路径也会影响此值。
 - `stalledMs`：有画面在途但长时间没有 ACK 进展，供 SDK 超时处理。
+
+P2 另提供 `windowBudgetBytes`（64 KiB–4 MiB 的普通字节软预算）、
+`windowPacingBudgetBytes`（加两张普通帧的有界交接余量）、`windowFrameLimit`
+和 `decoderReserveFrames`。首次输出前保留 18 帧/32 MiB 的启动硬界；稳态
+按 ACK 耗时与配置 FPS 计算帧上限，最多 64 帧，总字节硬上限仍为 32 MiB。
+解码器保守保留深度及单张大关键帧可能超过软预算，不能把 4 MiB 误称为
+所有情况下的硬上限。等待上游额度时不丢弃已经编码的正常参考帧。
 
 浏览器的 `window.__yoodeskDesk.decodeOutputGaps` 记录最近至多 256 个解码
 输出间隔的 P95、最大值，以及距上次输出的时间。静止画面或用户主动退出
 不能按这个时间直接判为卡顿；只在持续变化的真实桌面夹具中判断连续性。
 解码输出与 `drawImage` 都不能证明物理屏幕已经呈现。
+起点为 RustDesk `ConnInner::send` 投递已编码消息时的 `Instant::now()`，
+不含此前的采集和编码工作；这些 ACK 指标不能被称为完整的采集到显示延迟。
 
 ## 验收方法
 
@@ -57,6 +79,18 @@ python scripts/video_network_report.py artifacts/round/report.json --output arti
 汇总中的在途峰值是每秒采样点的最大值，不是逐帧高水位；ACK P95 峰值是
 各时间点滚动窗口 P95 的最大值，不是整阶段的全局 P95。恢复时间要求连续
 三个完整的一秒区间均达到至少 142 FPS，不将积压帧的一次突发输出算作恢复。
+
+同场景对照可执行：
+
+```powershell
+python scripts/video_network_compare.py artifacts/baseline/report.json artifacts/candidate/report.json --output artifacts/comparison.json
+```
+
+它拒绝不同的分辨率、初始编码目标、编码格式、网络时间线、队列预算或限速
+夹具版本。正常吞吐要求至少 142 FPS 且不比基线低超过 2 FPS；弱网阶段也不
+低于基线超过 2 FPS，恢复不慢超过 2 秒；输出间隔上限为基线的 1.25 倍加
+10 ms。限速场景至少有一项积压指标改善 20%。还要求同一原生连接、零解码
+错误、零非预期解码重配置。它是固定的单轮回归门槛，不是统计显著性结论。
 
 该回环测试不是桌面验收；真实桌面结果另行归档，并与动态窗口改动前的
 相同场景逐阶段比较。随机丢包验收须使用控制真实网络包的环境或实际 UDP

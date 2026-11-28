@@ -33,6 +33,11 @@ def summarize(report):
             'minimumFpsTarget': min((s['fpsTarget'] for s in rows), default=None),
             'minimumEncoderTargetKbps': min((s['encoderTargetKbps'] for s in rows), default=None),
             'blockedSamples': sum(bool(s['blocked']) for s in rows)})
+        result['phases'][-1].update({
+            'minimumWindowBudgetBytes': min((s['windowBudgetBytes'] for s in rows if 'windowBudgetBytes' in s), default=None),
+            'maximumFrameLimit': max((s['windowFrameLimit'] for s in rows if 'windowFrameLimit' in s), default=None),
+            'maximumDecoderReserve': max((s['decoderReserveFrames'] for s in rows if 'decoderReserveFrames' in s), default=None),
+        })
     # 以恢复后连续三个一秒样本 >= 目标容差为恢复点，不把单个突发输出当恢复。
     result['recoverySeconds'] = None
     if started is not None:

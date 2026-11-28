@@ -15,8 +15,10 @@ an independent one-second timer feeds that sample to `user_network_delay` once.
 No sample is replayed when the screen is idle. No synthetic zero-delay sample
 is supplied on connection initialization.
 
-The measurement runs from the SDK source timestamp to the browser decode ACK.
-It includes encoding, transport, browser processing and the return path. It is
+The measurement runs from the SDK subscriber timestamp to the browser decode ACK.
+`ConnInner::send` creates this timestamp after the encoded message is built; it
+includes subscriber/bridge queues, transport, browser processing and the return
+path, and excludes preceding capture and encoding work. It is
 not pure RTT or the same measurement as native RustDesk `TestDelay`. The SDK's
 baseline subtraction and bitrate-first adaptation operate on this measurement.
 The ACK follows canvas drawing, not confirmation of physical screen presentation.
@@ -28,8 +30,11 @@ ACK progress. With no outstanding video, an idle screen never triggers this
 timeout. RustDesk owns reduction factors, bitrate cooldowns and FPS recovery;
 the adapter does not implement a competing congestion algorithm.
 
-The existing 18-frame / 32-MiB window, shared display encoders and global SDK QoS
-remain. A slow viewer can affect other viewers; this change does not provide
+The initial adaptation kept the 18-frame / 32-MiB window. P2 of the linked plan
+now adds a dynamic byte budget, decoder bootstrap/reservation and bounded pacing
+headroom; its exact limits and measured tradeoffs are recorded there. Shared
+display encoders and global SDK QoS remain. A slow viewer can affect other viewers;
+these changes do not provide
 per-viewer encoder isolation or per-frame unreliable transport. 144 FPS is the
 healthy-path target, not a weak-network guarantee.
 
