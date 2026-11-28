@@ -254,3 +254,15 @@ native为原生VBR基线；manual交替提交参考与非参考P。实际输出�
 识别的非参考P。完整原生解码平面异步复制/哈希后按timestamp比较，像素/哈希
 只驻留有界内存，不写报告；要求单一不中断解码代次。它验证编码依赖基础，
 不把局部客户端跳帧当成已实现的网络丢弃、SDK丢弃回执或LTR恢复。
+
+### v2边界与额度单元测试
+
+`frontend/tests/media-wire-v2.test.mjs` 和 Rust `media_wire_v2` 使用同一41组
+`protocol/media-lane-v2-vectors.json`，只验证候选二进制/回执边界和Sender链，
+不创建媒体能力或跳过实际网络画面。v1测试保留。六SDK同步新模块但未在产品
+入口导入/启用，新增schema不能当作已协商支持。
+
+引擎 `video_window` 专项检查内部discard_fetched/discard_batch_fetched：必须
+已有真实解码启动、Host已取走目标；错误批次不得部分扣除；重复/未知不再
+发额度；后续真实ACK计数不含已丢弃字节。上层认证/可丢弃性账本验证仍必需，
+这些底层窗口测试不证明恶意网络回执已经被安全处理。

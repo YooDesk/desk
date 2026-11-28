@@ -74,6 +74,9 @@ impl Default for Window {
 
 pub struct Ack { pub at: Instant, pub release_sdk: bool, pub frames: usize, pub bytes: usize }
 
+/// A validated disposable-picture receipt releases ownership, not decode/QoS evidence.
+pub struct Discard { pub release_sdk: bool, pub bytes: usize }
+
 impl Window {
     pub fn new(fps: u32, kbps: u32) -> Self {
         Self { pending: VecDeque::new(), bytes: 0, blocked: false, fps: fps.clamp(1, 144),
@@ -150,6 +153,31 @@ impl Window {
         self.ack_at(pts, Instant::now())
     }
 
+    /// Internal primitive only. The caller must first validate the authenticated
+    /// stream/epoch ledger and prove this picture disposable. Never use for a
+    /// reference picture, or expose a raw client-supplied PTS directly here.
+    pub fn discard_fetched(&mut self, pts: i64) -> Option<Discard> {
+        self.discard_batch_fetched(&[pts])
+    }
+
+    /// Atomically retire a validated receipt batch; a missing/duplicate member
+    /// must not partially release credit before a later error is discovered.
+    pub fn discard_batch_fetched(&mut self, pts: &[i64]) -> Option<Discard> {
+        // A discard cannot stand in for the first genuine decoder output.
+        if self.bootstrap || pts.is_empty() || pts.len() > 16 || pts.windows(2).any(|p|p[0]>=p[1]) { return None; }
+        let mut indices=Vec::with_capacity(pts.len());
+        for &pts in pts {
+            indices.push(self.pending.iter().position(|p| p.pts == pts && p.fetched)?);
+        }
+        let mut bytes=0;
+        for index in indices.into_iter().rev() { bytes+=self.pending.remove(index).unwrap().bytes; }
+        self.bytes -= bytes;
+        // Missing pictures invalidate a contiguous capacity measurement. Do not
+        // change the latency baseline, decoder reserve, or synthesize an ACK.
+        self.capacity = CapacityProbe::default();
+        Some(Discard { release_sdk: self.release_if_ready(), bytes })
+    }
+
     fn ack_at(&mut self, pts: i64, now: Instant) -> Option<Ack> {
         let index = self.pending.iter().position(|p| p.pts == pts && p.fetched)?;
         if self.pending.iter().take(index + 1).any(|p| !p.fetched) { return None; }
@@ -207,6 +235,61 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discard_requires_real_startup_and_fetch_and_never_creates_decode_samples() {
+        let mut window = Window::default();
+        window.admit(1, Instant::now(), 1000).unwrap();
+        window.fetched(1);
+        assert!(window.discard_fetched(1).is_none());
+        assert!(window.bootstrap);
+        window.ack(1).unwrap();
+        window.admit(2, Instant::now(), 2000).unwrap();
+        window.admit(3, Instant::now(), 3000).unwrap();
+        assert!(window.discard_fetched(2).is_none());
+        window.fetched(2); window.fetched(3);
+        let baseline = window.baseline_ms;
+        let latency = window.latency.clone();
+        let reserve = window.decoder_reserve;
+        assert_eq!(window.discard_fetched(2).unwrap().bytes,2000);
+        assert_eq!(window.usage().0,1);
+        assert!(window.discard_fetched(2).is_none());
+        assert_eq!(window.baseline_ms,baseline);
+        assert_eq!(window.latency,latency);
+        assert_eq!(window.decoder_reserve,reserve);
+        let ack = window.ack(3).unwrap();
+        assert_eq!((ack.frames,ack.bytes),(1,3000));
+    }
+
+    #[test]
+    fn discards_release_a_blocked_sdk_once_without_retiring_other_frames() {
+        let mut window = Window::default();
+        window.admit(0, Instant::now(), 1000).unwrap();window.fetched(0);window.ack(0).unwrap();
+        for pts in 1..=18 {
+            window.admit(pts, Instant::now(), 1000).unwrap();window.fetched(pts);
+        }
+        assert!(window.blocked);
+        assert!(window.discard_fetched(1).unwrap().release_sdk);
+        assert!(!window.discard_fetched(2).unwrap().release_sdk);
+        assert!(window.discard_fetched(99).is_none());
+        assert_eq!(window.usage().0,16);
+        let ack=window.ack(18).unwrap();
+        assert_eq!((ack.frames,ack.bytes),(16,16000));
+    }
+
+    #[test]
+    fn invalid_discard_batch_leaves_every_member_and_credit_unchanged() {
+        let mut window=Window::default();
+        window.admit(0,Instant::now(),100).unwrap();window.fetched(0);window.ack(0).unwrap();
+        for pts in 1..=4 {window.admit(pts,Instant::now(),1000).unwrap();window.fetched(pts);}
+        let before=window.usage();
+        for batch in [&[1,99][..],&[1,1][..],&[2,1][..],&[][..]] {
+            assert!(window.discard_batch_fetched(batch).is_none());assert_eq!(window.usage(),before);
+        }
+        assert_eq!(window.discard_batch_fetched(&[1,3]).unwrap().bytes,2000);
+        assert_eq!(window.pending.iter().map(|p|p.pts).collect::<Vec<_>>(),vec![2,4]);
+        let ack=window.ack(4).unwrap();assert_eq!((ack.frames,ack.bytes),(2,2000));
+    }
 
     #[test]
     fn buffered_decoder_can_receive_its_initial_pictures_without_claiming_decode() {

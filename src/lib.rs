@@ -44,3 +44,5 @@ mod clipboard_wire;
 #[allow(dead_code)]
 #[path = "../protocol/rust/media_lane.rs"]
 mod media_wire;
+#[path = "../protocol/rust/media_dependency_v2.rs"]
+pub mod media_wire_v2;
