@@ -136,3 +136,5 @@ async fn websocket_write_deadline_releases_stalled_connection() {
 mod media_lane;
 #[allow(dead_code)] // Unadvertised v2 candidate; not reachable from v1 controls.
 mod media_discard_v2;
+#[allow(dead_code)] // Host v2 source classification, awaiting stream wiring.
+mod media_source_v2;

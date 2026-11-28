@@ -722,3 +722,28 @@ for this new path from unit/channel-property tests.
 
 Full Connector regression completed: 118 passed, zero failures, one pre-existing
 manual throughput test ignored; Cargo exit 0.
+
+
+### Host source classification (2026-11-29)
+
+The host-only `media_source_v2.rs` classifier conservatively recognizes bounded,
+unambiguously framed H.264 non-reference P slices (slice_type 0/5, nal_ref_idc 0).
+It handles Annex B and four-byte AVCC lengths; framing ambiguity, parameter sets,
+SEI, unsupported slice types, malformed prefixes and parse-budget excess remain
+required. AUD/filler without a P slice is never proof. Metadata with invalid
+reference bits is retained. Parsing is capped at 32 MiB, 4096 NALs and 64 RBSP
+prefix bytes per slice. Four focused tests passed; the classifier is not called
+from product stream selection yet.
+
+Source inspection found that SDK poll can return cached/replayed keyframes even
+when that PTS no longer owns pending window credit. The original `fetched(pts)`
+marker intentionally does nothing for an absent PTS. Before enabling v2, the host
+must distinguish actual fetched ownership from cached replay rather than infer it
+from poll success. Strict ACK/discard refusal is a final guard, not a replacement
+for accurate ledger admission. Frame classification alone does not authorize any
+credit release. Host WS negotiation/envelopes and authenticated ledger/receipt
+wiring remain pending, followed by real 144 FPS/loss/recovery acceptance.
+
+Full Desk no-default-features host library suite passed: 139 tests, zero skipped
+(v2-source-host-tests.log). These are synthetic classifier/host tests, not new
+real encoded-plane or network-loss evidence.
