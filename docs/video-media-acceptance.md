@@ -691,3 +691,34 @@ host/browser stream wiring remain pending; no runtime capability was enabled.
 Connector library strict Clippy also passed on the explicit Windows target with
 no default features and `-D warnings`. The first Clippy invocation could not locate
 the cargo-clippy subcommand; adding the installed toolchain bin to PATH resolved it.
+
+
+### Native v2 negotiation and forwarding (2026-11-29)
+
+Connector now recognizes the explicit main-channel `+media2` request. V2 peers use
+v2 capability/critical/normal protocols, reliable unordered critical delivery and
+unordered TTL200 normal delivery with the existing bounded channel send buffers.
+V2 hello and bind use the strict v2 codec; peer ID, nonce, flow, carrier and full
+Access identity remain checked by the existing stream lifecycle. V1 and recovery400
+continue through their original codecs. A v2 bind cannot be decoded as v1.
+
+The authenticated HTTP upgrade path requires the WS media version to match the
+registered peer. Mixed v1/v2 offers are rejected, and a Backend selecting a different
+media version is refused. The bridge sends v2 ready, retains Backend-owned message
+IDs and required parents, and forwards v2 fragments and frame announcements. Opaque
+class-4/control data remains on the original reliable stream. Reverse-direction
+receipts still traverse the existing metered reliable byte bridge; Connector does
+not parse RustDesk, codec data or client discard claims. Fragment and reliable bytes
+retain the original shared SID buckets and lease/cancellation scope.
+
+Nineteen media tests passed, including real Native channel protocol/reliability
+configuration, cancellation/reaping, forged resource refusal and carrier replacement.
+All-target strict Clippy passed on the explicit Windows target. Full Connector
+regression is recorded in `artifacts/media-p3/v2-native-bridge-full-tests.log`.
+No browser product entry point requests v2 by default and Desk does not yet serve
+v2 media WS. Host source classification/envelope/ledger/control wiring and end-to-end
+WebRTC/loss/fallback acceptance remain required. No runtime 144 FPS claim is made
+for this new path from unit/channel-property tests.
+
+Full Connector regression completed: 118 passed, zero failures, one pre-existing
+manual throughput test ignored; Cargo exit 0.
