@@ -131,6 +131,8 @@ fn serve_with_policy<S: Read + Write>(file: &mut S, login_window: bool) -> io::R
                     | "replay_keyframe"
                     | "replay_cursor"
                     | "ack_video"
+                    | "ack_video_strict"
+                    | "discard_video"
                     | "refresh_video"
                     | "poll"
                     | "poll_cursor"
@@ -228,6 +230,14 @@ fn dispatch(
         "replay_keyframe" => engine.replay_keyframe(conn)?,
         "replay_cursor" => engine.replay_cursor(conn)?,
         "ack_video" => engine.ack_video(conn, args["pts"].as_i64().ok_or_else(engine_error)?)?,
+        "ack_video_strict" => engine.ack_video_strict(conn, args["pts"].as_i64().ok_or_else(engine_error)?)?,
+        "discard_video" => {
+            let values = args["pts"].as_array().filter(|v| !v.is_empty() && v.len() <= 16)
+                .ok_or_else(engine_error)?;
+            let pts: Vec<i64> = values.iter().map(|v| v.as_i64().ok_or_else(engine_error))
+                .collect::<Result<_, _>>()?;
+            engine.discard_video(conn, &pts)?;
+        }
         "refresh_video" => engine.refresh_video(conn)?,
         "poll" => {
             // 共享IPC还服务输入、剪贴板和解码ACK，不能在锁内等待下一帧。
@@ -315,6 +325,18 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_discard_batches_are_rejected_before_sdk_dispatch() {
+        let engine = EngineBackend;
+        for pts in [json!([]), json!([1,1]), json!([2,1]), json!([-1]),
+            json!([1.5]), json!(["1"]), json!(vec![1;17])] {
+            let mut inputs = HashMap::new();
+            let mut next = 1;
+            assert!(dispatch(&engine,"discard_video",json!({"conn":-1,"pts":pts}),
+                &mut inputs,&mut next).is_err());
+        }
+    }
     use std::sync::{Arc, Mutex};
     #[test]
     fn file_cursor_rejects_missing_extra_overflow_and_non_integral_fields() {

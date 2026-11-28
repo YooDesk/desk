@@ -309,12 +309,20 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
 }
 
 pub fn ack(conn: i32, pts: i64) -> i32 {
+    ack_inner(conn, pts, false)
+}
+
+pub fn ack_strict(conn: i32, pts: i64) -> i32 {
+    ack_inner(conn, pts, true)
+}
+
+fn ack_inner(conn: i32, pts: i64, strict: bool) -> i32 {
     let Some(shared) = cache(conn) else {
         return YD_ERR_STATE;
     };
     let mut c = shared.0.lock().unwrap();
     let Some(ack) = c.pending.ack(pts) else {
-        return YD_OK;
+        return if strict { YD_ERR_STATE } else { YD_OK };
     };
     let display = c.display;
     let now = Instant::now();
@@ -322,6 +330,20 @@ pub fn ack(conn: i32, pts: i64) -> i32 {
     c.metrics.ack(ack.at, now, ack.frames, ack.bytes);
     drop(c);
     if ack.release_sdk {
+        librustdesk::video_service::notify_video_frame_fetched(display as usize, conn, None);
+    }
+    YD_OK
+}
+
+// Host ledger validation must precede this internal operation. It is not an ACK:
+// do not update feedback, decoded metrics, timestamps or latency samples.
+pub fn discard(conn: i32, pts: &[i64]) -> i32 {
+    let Some(shared) = cache(conn) else { return YD_ERR_STATE; };
+    let mut c = shared.0.lock().unwrap();
+    let Some(discard) = c.pending.discard_batch_fetched(pts) else { return YD_ERR_STATE; };
+    let display = c.display;
+    drop(c);
+    if discard.release_sdk {
         librustdesk::video_service::notify_video_frame_fetched(display as usize, conn, None);
     }
     YD_OK
@@ -565,6 +587,46 @@ pub fn close_all() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_ack_and_discard_do_not_forge_decode_feedback() {
+        let conn = 987655;
+        let now = Instant::now();
+        let mut pending = crate::video_window::Window::default();
+        for pts in [10,20,30] { pending.admit(pts,now,100).unwrap(); }
+        pending.fetched(10); pending.fetched(20);
+        let shared = Arc::new((Mutex::new(Cache {
+            display:0, frames:VecDeque::new(), cursors:VecDeque::new(), last_key:None,
+            last_cursor:None, pending, feedback:Default::default(), metrics:Default::default(),
+            epoch:now, last_pts:30, refresh_at:now, waiting_key:false, closed:false,
+        }),Condvar::new()));
+        driver().lock().unwrap().connections.insert(conn,shared.clone());
+        assert_eq!(ack_strict(conn,9),YD_ERR_STATE);
+        assert_eq!(ack(conn,9),YD_OK); // Historical v1 semantics remain intact.
+        assert_eq!(discard(conn,&[20]),YD_ERR_STATE); // No genuine bootstrap ACK.
+        assert_eq!(ack_strict(conn,10),YD_OK);
+        {
+            let mut c = shared.0.lock().unwrap();
+            assert_eq!((c.metrics.frames,c.metrics.bytes),(1,100));
+            assert!(c.feedback.tick(None,now).0.is_some());
+        }
+        assert_eq!(discard(conn,&[20,30]),YD_ERR_STATE); // Entire batch: 30 unfetched.
+        assert_eq!(shared.0.lock().unwrap().pending.usage().0,2);
+        assert_eq!(discard(conn,&[20]),YD_OK);
+        assert_eq!(discard(conn,&[20]),YD_ERR_STATE);
+        assert_eq!(ack_strict(conn,20),YD_ERR_STATE);
+        assert_eq!(ack_strict(conn,30),YD_ERR_STATE);
+        {
+            let mut c = shared.0.lock().unwrap();
+            assert_eq!((c.metrics.frames,c.metrics.bytes),(1,100));
+            assert!(c.feedback.tick(None,now).0.is_none());
+            c.pending.fetched(30);
+        }
+        assert_eq!(ack_strict(conn,30),YD_OK);
+        assert_eq!(shared.0.lock().unwrap().metrics.frames,2);
+        driver().lock().unwrap().connections.remove(&conn);
+        assert_eq!(ack_strict(conn,30),YD_ERR_STATE);
+    }
 
     #[test]
     fn video_feedback_drives_sdk_full_rate_congestion_timeout_and_recovery() {

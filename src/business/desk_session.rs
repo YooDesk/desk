@@ -403,6 +403,24 @@ impl DeskSession {
         Ok(())
     }
 
+    /// Internal v2 decoded ACK, requiring actual SDK acceptance.
+    #[cfg(feature = "desk-engine")]
+    pub(crate) fn ack_video_strict(&self, pts: i64) -> Result<(), ApiError> {
+        self.require_active_endpoint()?;
+        let _guard = self.media_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.require_active_endpoint()?;
+        crate::desk::engine::EngineBackend.ack_video_strict(self.engine_conn, pts)
+    }
+
+    /// Internal v2 discard after stream ledger validation; no client PTS API.
+    #[cfg(feature = "desk-engine")]
+    pub(crate) fn discard_video(&self, pts: &[i64]) -> Result<(), ApiError> {
+        self.require_active_endpoint()?;
+        let _guard = self.media_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.require_active_endpoint()?;
+        crate::desk::engine::EngineBackend.discard_video(self.engine_conn, pts)
+    }
+
     /// 参考帧链中断时请求完整 IDR，而不是继续播放损坏的 delta。
     pub fn refresh_video(&self) -> Result<(), ApiError> {
         self.require_active_endpoint()?;

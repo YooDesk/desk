@@ -33,6 +33,8 @@ extern "C" {
     fn yd_engine_poll_cursor(conn: i32, data: *mut u8, capacity: usize) -> i32;
     fn yd_engine_replay_cursor(conn: i32) -> i32;
     fn yd_engine_video_ack(conn: i32, pts: i64) -> i32;
+    fn yd_engine_video_ack_strict(conn: i32, pts: i64) -> i32;
+    fn yd_engine_video_discard(conn: i32, pts: *const i64, len: usize) -> i32;
     fn yd_engine_video_refresh(conn: i32) -> i32;
     fn yd_engine_poll(
         conn: i32,
@@ -641,6 +643,25 @@ impl EngineBackend {
             return result.map(|_| ());
         }
         check(unsafe { yd_engine_video_ack(conn, pts) })
+    }
+
+    /// Internal v2 ACK; success requires the SDK to accept the fetched PTS.
+    pub(crate) fn ack_video_strict(&self, conn: i32, pts: i64) -> Result<(), ApiError> {
+        if let Some(result) = rpc::call("ack_video_strict", json!({"conn":conn,"pts":pts})) {
+            return result.map(|_| ());
+        }
+        check(unsafe { yd_engine_video_ack_strict(conn, pts) })
+    }
+
+    /// Host-ledger-authorized discard only; never a decoded ACK or client PTS API.
+    pub(crate) fn discard_video(&self, conn: i32, pts: &[i64]) -> Result<(), ApiError> {
+        if pts.is_empty() || pts.len() > 16 || pts[0] < 0 || pts.windows(2).any(|p| p[0] >= p[1]) {
+            return Err(ApiError::new(400, codes::DESK_ENGINE, "invalid internal discard batch"));
+        }
+        if let Some(result) = rpc::call("discard_video", json!({"conn":conn,"pts":pts})) {
+            return result.map(|_| ());
+        }
+        check(unsafe { yd_engine_video_discard(conn, pts.as_ptr(), pts.len()) })
     }
 
     /// 丢失预测帧后重建编码器，所有观众从新 IDR 开始。

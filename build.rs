@@ -65,6 +65,7 @@ fn link_engine() {
     // Refuse an older engine instead of silently relinking stale capture QoS.
     let built_at = std::fs::metadata(&library).unwrap().modified().unwrap();
     for relative in [
+        "desk-engine/src/lib.rs",
         "desk-engine/src/video_bridge.rs",
         "desk-engine/src/video_codec.rs",
         "desk-engine/src/video_window.rs",

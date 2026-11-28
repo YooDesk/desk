@@ -619,3 +619,29 @@ using SDK success to open an epoch. Cached/replayed pictures must not fabricate
 fetch ownership. The sender must retain bootstrap pictures reliably until the real
 epoch decode ACK. SDK bridge, source classifier, negotiation and network-loss tests
 remain required before advertising v2. No installed service or E:/YooDesk was changed.
+
+
+### Strict SDK control bridge (in progress, 2026-11-29)
+
+The internal engine bridge now distinguishes v2 accepted ACKs from ignored PTS,
+while retaining v1's historical ignore-success behavior. A separate bounded discard
+operation releases SDK window ownership without updating decode feedback or metrics.
+The host wrapper and authenticated worker RPC carry both operations; existing
+connection/generation checks apply, and malformed discard lists are rejected before
+SDK dispatch. Session wrappers recheck endpoint liveness under the media lock.
+These are internal SDK symbols. Existing plugin ABI signatures remain unchanged;
+no HTTP controls were added.
+
+The actual bridge regression verifies bootstrap refusal, atomic unfetched-batch
+refusal, replay/stale ACK refusal and unchanged metrics/feedback on discard. Full
+SDK tests: 47 passed, one pre-existing manual test ignored, Cargo exit 0. Log:
+`artifacts/media-p3/v2-strict-engine-full-tests.log`. SDK static-library rebuild succeeded. The host feature build linked successfully;
+malformed-batch dispatch and worker-generation rejection tests each passed. The
+first dedicated worker test invocation lacked VCPKG_ROOT and failed at link time
+(avcodec.lib); its log is retained as v2-strict-worker-generation-tests.log. The
+corrected run passed in v2-strict-worker-generation-final-tests.log. The strict bridge resolves the
+API gap noted above, but runtime v2 capability advertisement is still disabled.
+
+DLL release rebuild also passed (v2-strict-dll-build.log); existing build warnings
+remain. Product v2 negotiation, stream-ledger ownership and real network receipts
+are not enabled. No live FPS measurement was performed for this bridge-only change.

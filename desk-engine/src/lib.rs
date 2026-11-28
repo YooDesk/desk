@@ -333,6 +333,20 @@ pub extern "C" fn yd_engine_poll(
 pub extern "C" fn yd_engine_video_ack(conn: i32, pts: i64) -> c_int {
     video_bridge::ack(conn, pts)
 }
+/// Internal v2 ACK: ignored, stale and unfetched PTS return an error.
+#[no_mangle]
+pub extern "C" fn yd_engine_video_ack_strict(conn: i32, pts: i64) -> c_int {
+    video_bridge::ack_strict(conn, pts)
+}
+/// Internal v2 discard; the host must first authorize the entire receipt batch.
+///
+/// # Safety
+/// `pts` must address `len` initialized, aligned i64 values for this call.
+#[no_mangle]
+pub unsafe extern "C" fn yd_engine_video_discard(conn: i32, pts: *const i64, len: usize) -> c_int {
+    if pts.is_null() || len == 0 || len > 16 { return YD_ERR_ARG; }
+    video_bridge::discard(conn, unsafe { std::slice::from_raw_parts(pts, len) })
+}
 #[no_mangle]
 pub extern "C" fn yd_engine_video_refresh(conn: i32) -> c_int {
     video_bridge::request_refresh(conn)

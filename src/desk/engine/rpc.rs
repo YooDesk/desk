@@ -564,6 +564,12 @@ mod tests {
         assert!(call("ack_video", json!({"conn":81,"pts":1}))
             .unwrap()
             .is_err());
+        assert!(call("ack_video_strict", json!({"conn":81,"pts":1}))
+            .unwrap()
+            .is_err());
+        assert!(call("discard_video", json!({"conn":81,"pts":[1,2]}))
+            .unwrap()
+            .is_err());
         assert!(input.key(KeyInput::Text("must not replay".into())).is_err());
         assert!(clipboard.read().is_err());
         input.release_all();
