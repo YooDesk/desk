@@ -149,6 +149,11 @@ impl Window {
         }
     }
 
+    /// Snapshot of actual fetched ownership, without releasing credit or feedback.
+    pub fn is_fetched(&self, pts: i64) -> bool {
+        self.pending.iter().any(|pending| pending.pts == pts && pending.fetched)
+    }
+
     pub fn ack(&mut self, pts: i64) -> Option<Ack> {
         self.ack_at(pts, Instant::now())
     }

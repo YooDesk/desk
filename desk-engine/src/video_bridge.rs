@@ -349,6 +349,13 @@ pub fn discard(conn: i32, pts: &[i64]) -> i32 {
     YD_OK
 }
 
+pub fn is_fetched(conn: i32, pts: i64) -> i32 {
+    let Some(shared) = cache(conn) else { return YD_ERR_STATE; };
+    let c = shared.0.lock().unwrap();
+    if c.closed { return YD_ERR_STATE; }
+    i32::from(c.pending.is_fetched(pts))
+}
+
 pub fn request_refresh(conn: i32) -> i32 {
     let state = driver().lock().unwrap();
     let Some(current) = state.connections.get(&conn) else {
@@ -601,10 +608,14 @@ mod tests {
             epoch:now, last_pts:30, refresh_at:now, waiting_key:false, closed:false,
         }),Condvar::new()));
         driver().lock().unwrap().connections.insert(conn,shared.clone());
+        assert_eq!(is_fetched(conn,10),1);
+        assert_eq!(is_fetched(conn,30),0);
+        assert_eq!(is_fetched(conn,9),0);
         assert_eq!(ack_strict(conn,9),YD_ERR_STATE);
         assert_eq!(ack(conn,9),YD_OK); // Historical v1 semantics remain intact.
         assert_eq!(discard(conn,&[20]),YD_ERR_STATE); // No genuine bootstrap ACK.
         assert_eq!(ack_strict(conn,10),YD_OK);
+        assert_eq!(is_fetched(conn,10),0);
         {
             let mut c = shared.0.lock().unwrap();
             assert_eq!((c.metrics.frames,c.metrics.bytes),(1,100));
@@ -613,6 +624,7 @@ mod tests {
         assert_eq!(discard(conn,&[20,30]),YD_ERR_STATE); // Entire batch: 30 unfetched.
         assert_eq!(shared.0.lock().unwrap().pending.usage().0,2);
         assert_eq!(discard(conn,&[20]),YD_OK);
+        assert_eq!(is_fetched(conn,20),0);
         assert_eq!(discard(conn,&[20]),YD_ERR_STATE);
         assert_eq!(ack_strict(conn,20),YD_ERR_STATE);
         assert_eq!(ack_strict(conn,30),YD_ERR_STATE);
@@ -625,6 +637,7 @@ mod tests {
         assert_eq!(ack_strict(conn,30),YD_OK);
         assert_eq!(shared.0.lock().unwrap().metrics.frames,2);
         driver().lock().unwrap().connections.remove(&conn);
+        assert_eq!(is_fetched(conn,30),YD_ERR_STATE);
         assert_eq!(ack_strict(conn,30),YD_ERR_STATE);
     }
 

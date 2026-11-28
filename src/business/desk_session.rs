@@ -421,6 +421,15 @@ impl DeskSession {
         crate::desk::engine::EngineBackend.discard_video(self.engine_conn, pts)
     }
 
+    /// Snapshot only: discard/ACK operations still revalidate SDK ownership atomically.
+    #[cfg(feature = "desk-engine")]
+    pub(crate) fn video_is_fetched(&self, pts: i64) -> Result<bool, ApiError> {
+        self.require_active_endpoint()?;
+        let _guard = self.media_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.require_active_endpoint()?;
+        crate::desk::engine::EngineBackend.video_is_fetched(self.engine_conn, pts)
+    }
+
     /// 参考帧链中断时请求完整 IDR，而不是继续播放损坏的 delta。
     pub fn refresh_video(&self) -> Result<(), ApiError> {
         self.require_active_endpoint()?;

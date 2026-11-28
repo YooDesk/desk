@@ -132,6 +132,7 @@ fn serve_with_policy<S: Read + Write>(file: &mut S, login_window: bool) -> io::R
                     | "replay_cursor"
                     | "ack_video"
                     | "ack_video_strict"
+                    | "video_is_fetched"
                     | "discard_video"
                     | "refresh_video"
                     | "poll"
@@ -231,6 +232,9 @@ fn dispatch(
         "replay_cursor" => engine.replay_cursor(conn)?,
         "ack_video" => engine.ack_video(conn, args["pts"].as_i64().ok_or_else(engine_error)?)?,
         "ack_video_strict" => engine.ack_video_strict(conn, args["pts"].as_i64().ok_or_else(engine_error)?)?,
+        "video_is_fetched" => {
+            value = json!(engine.video_is_fetched(conn, args["pts"].as_i64().ok_or_else(engine_error)?)?);
+        }
         "discard_video" => {
             let values = args["pts"].as_array().filter(|v| !v.is_empty() && v.len() <= 16)
                 .ok_or_else(engine_error)?;

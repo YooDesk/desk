@@ -38,9 +38,23 @@ pub(super) struct DiscardLedger {
 }
 
 impl DiscardLedger {
+    /// Admission for runtime wiring: a cached poll result without current SDK
+    /// ownership is skipped without consuming an ID/epoch. This snapshot does not
+    /// replace the atomic SDK revalidation in discard/decoded operations.
+    pub fn fetched_if_owned(
+        &mut self,
+        description: Description,
+        pts: i64,
+        class: SourceClass,
+        owned: impl FnOnce(i64) -> Result<bool>,
+    ) -> Result<bool> {
+        if !owned(pts)? { return Ok(false); }
+        self.fetched(description,pts,class)?;
+        Ok(true)
+    }
     /// Record only after a real SDK fetch, with host-owned classification.
     /// Admission failure leaves sequence state and the ledger unchanged.
-    pub fn fetched(
+    fn fetched(
         &mut self,
         description: Description,
         pts: i64,
@@ -124,6 +138,20 @@ impl DiscardLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_or_failed_ownership_checks_do_not_admit_or_advance_source() {
+        let mut ledger = DiscardLedger::default();
+        let d = description(1,0,3);
+        assert!(!ledger.fetched_if_owned(d,10,SourceClass::Required,|pts| {
+            assert_eq!(pts,10); Ok(false)
+        }).unwrap());
+        assert!(ledger.fetched_if_owned(d,10,SourceClass::Required,|_| anyhow::bail!("worker replaced")).is_err());
+        assert_eq!(ledger.sender,Sender::default());
+        assert!(ledger.pending.is_empty());
+        assert!(ledger.fetched_if_owned(d,10,SourceClass::Required,|_| Ok(true)).unwrap());
+        assert_eq!(ledger.pending.len(),1);
+    }
 
     fn description(message: u64, required: u64, flags: u8) -> Description {
         Description {

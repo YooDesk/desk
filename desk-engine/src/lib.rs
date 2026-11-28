@@ -338,6 +338,11 @@ pub extern "C" fn yd_engine_video_ack(conn: i32, pts: i64) -> c_int {
 pub extern "C" fn yd_engine_video_ack_strict(conn: i32, pts: i64) -> c_int {
     video_bridge::ack_strict(conn, pts)
 }
+/// Internal ownership snapshot: 1=fetched/pending, 0=absent/unfetched, negative=error.
+#[no_mangle]
+pub extern "C" fn yd_engine_video_is_fetched(conn: i32, pts: i64) -> c_int {
+    video_bridge::is_fetched(conn, pts)
+}
 /// Internal v2 discard; the host must first authorize the entire receipt batch.
 ///
 /// # Safety

@@ -747,3 +747,29 @@ wiring remain pending, followed by real 144 FPS/loss/recovery acceptance.
 Full Desk no-default-features host library suite passed: 139 tests, zero skipped
 (v2-source-host-tests.log). These are synthetic classifier/host tests, not new
 real encoded-plane or network-loss evidence.
+
+
+### SDK ownership snapshot and guarded admission (2026-11-29)
+
+An internal SDK ownership query now distinguishes a fetched pending PTS from
+unfetched, cached/settled or absent PTS without mutating window credits, metrics or
+feedback. A missing/closed SDK connection remains an error, rather than false
+success. The host and authenticated worker wrappers carry the boolean result with
+the original connection/generation and endpoint checks. No HTTP or client PTS API
+was added. The existing SDK bridge regression covers live, unfetched, absent,
+ACKed, discarded and removed-connection ownership results.
+
+The ledger's runtime admission helper queries ownership before registering a
+picture. False or failed queries do not consume a source ID or epoch. Direct
+unchecked registration is now private to the ledger implementation. A snapshot
+is not a reservation: final strict ACK/discard still revalidates atomically under
+the SDK cache lock, and authenticated stream ownership/lifecycle must still be
+wired before enabling v2. Host full no-default-features library suite: 140 passed,
+zero skipped (`v2-owned-host-tests.log`); SDK focused bridge test passed
+(`v2-owned-bridge-tests.log`). SDK rebuild/host feature-link validation follows.
+
+SDK static-library rebuild, host feature link, dedicated worker-replacement test
+and release DLL rebuild all passed. Logs: v2-owned-engine-build.log,
+v2-owned-worker-tests.log and v2-owned-dll-build.log. Existing build warnings
+remain. No new real FPS or loss measurement was run; v2 stream admission is still
+not enabled at product entry points.

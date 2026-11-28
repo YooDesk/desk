@@ -34,6 +34,7 @@ extern "C" {
     fn yd_engine_replay_cursor(conn: i32) -> i32;
     fn yd_engine_video_ack(conn: i32, pts: i64) -> i32;
     fn yd_engine_video_ack_strict(conn: i32, pts: i64) -> i32;
+    fn yd_engine_video_is_fetched(conn: i32, pts: i64) -> i32;
     fn yd_engine_video_discard(conn: i32, pts: *const i64, len: usize) -> i32;
     fn yd_engine_video_refresh(conn: i32) -> i32;
     fn yd_engine_poll(
@@ -662,6 +663,18 @@ impl EngineBackend {
             return result.map(|_| ());
         }
         check(unsafe { yd_engine_video_discard(conn, pts.as_ptr(), pts.len()) })
+    }
+
+    /// Internal ownership check; cached poll success is insufficient for v2 admission.
+    pub(crate) fn video_is_fetched(&self, conn: i32, pts: i64) -> Result<bool, ApiError> {
+        if let Some(result) = rpc::call("video_is_fetched", json!({"conn":conn,"pts":pts})) {
+            return result.and_then(|reply| reply.value.as_bool().ok_or_else(||
+                ApiError::new(503, codes::DESK_ENGINE, "invalid ownership reply")));
+        }
+        match unsafe { yd_engine_video_is_fetched(conn, pts) } {
+            0 => Ok(false), 1 => Ok(true),
+            _ => Err(ApiError::new(503, codes::DESK_ENGINE, "video ownership unavailable")),
+        }
     }
 
     /// 丢失预测帧后重建编码器，所有观众从新 IDR 开始。
