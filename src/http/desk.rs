@@ -1227,6 +1227,7 @@ async fn run_stream(
                         let Ok(message) = crate::proto::Message::parse_from_bytes(&frame) else { break; };
                         let Some(crate::proto::message_v1::message::Union::VideoFrame(video)) = message.union else { break; };
                         let Some(crate::proto::message_v1::video_frame::Union::H264s(video)) = video.union else { break; };
+                        for piece in &video.frames { wire.observe_h264(&piece.data); }
                         let key = video.frames.iter().any(|f| f.key);
                         let pts = video.frames.iter().map(|f| f.pts).max().unwrap_or(-1);
                         if waiting_key && (!key || pts <= last_pts) { continue; }

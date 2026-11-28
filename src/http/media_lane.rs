@@ -6,10 +6,75 @@ pub(super) struct StreamWire {
     enabled: bool,
     epoch: u32,
     bootstrap_pts: Option<i64>,
+    nal_diagnostics: Option<NalDiagnostics>,
+}
+
+struct NalDiagnostics {
+    reported: std::time::Instant,
+    frames: u64,
+    bytes: u64,
+    unknown: u64,
+    nal_bytes: [u64; 32],
+}
+
+// 只统计，不改编码数据。未知或 Annex B/AVCC 歧义输入不作 NAL 类型推断。
+fn h264_nal_bytes(data: &[u8]) -> Option<[u64; 32]> {
+    fn prefix(data: &[u8], at: usize) -> usize {
+        if data.get(at..at.saturating_add(4)) == Some(&[0,0,0,1]) {4}
+        else if data.get(at..at.saturating_add(3)) == Some(&[0,0,1]) {3} else {0}
+    }
+    fn add(counts: &mut [u64; 32], nal: &[u8]) -> Option<()> {
+        let header = *nal.first()?;
+        if header & 0x80 != 0 || header & 31 == 0 { return None; }
+        counts[(header & 31) as usize] += nal.len() as u64;
+        Some(())
+    }
+    if data.is_empty() { return None; }
+    let mut avcc = [0; 32];
+    let mut at = 0;
+    let avcc_ok = (|| {
+        while at < data.len() {
+            let length = u32::from_be_bytes(data.get(at..at+4)?.try_into().ok()?) as usize;
+            at += 4;
+            let end = at.checked_add(length)?;
+            add(&mut avcc, data.get(at..end)?)?;
+            at = end;
+        }
+        Some(())
+    })().is_some();
+    if prefix(data, 0) == 0 { return avcc_ok.then_some(avcc); }
+    if avcc_ok { return None; }
+    let mut counts = [0; 32];
+    at = 0;
+    while at < data.len() {
+        let start = prefix(data, at);
+        if start == 0 { return None; }
+        let begin = at + start;
+        let mut end = begin;
+        while end < data.len() && prefix(data,end) == 0 { end += 1; }
+        add(&mut counts, data.get(begin..end)?)?;
+        at = end;
+    }
+    Some(counts)
 }
 
 impl StreamWire {
-    pub fn new(enabled: bool) -> Self { Self {enabled, epoch:0, bootstrap_pts:None} }
+    pub fn new(enabled: bool) -> Self { Self {enabled, epoch:0, bootstrap_pts:None,
+        nal_diagnostics: std::env::var_os("YOODESK_H264_NAL_DIAGNOSTICS").map(|_| NalDiagnostics {
+            reported:std::time::Instant::now(),frames:0,bytes:0,unknown:0,nal_bytes:[0;32]})} }
+
+    pub fn observe_h264(&mut self, bytes: &[u8]) {
+        let Some(stats) = &mut self.nal_diagnostics else { return; };
+        stats.frames += 1; stats.bytes += bytes.len() as u64;
+        if let Some(counts) = h264_nal_bytes(bytes) {
+            for (total, count) in stats.nal_bytes.iter_mut().zip(counts) { *total += count; }
+        } else { stats.unknown += 1; }
+        if stats.reported.elapsed() >= std::time::Duration::from_secs(1) {
+            eprintln!("h264_nal_stats {}", serde_json::json!({"frames":stats.frames,"bytes":stats.bytes,
+                "unknownFrames":stats.unknown,"nalBytes":stats.nal_bytes}));
+            stats.reported = std::time::Instant::now();
+        }
+    }
 
     fn binary(&self, payload: &[u8], flags: u8, epoch: u32) -> Result<Message, ()> {
         if !self.enabled { return Ok(Message::Binary(payload.to_vec().into())); }
@@ -57,6 +122,18 @@ impl StreamWire {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nal_diagnostics_count_filler_without_rewriting_or_guessing_framing() {
+        let annex = [0,0,0,1,0x41,7,8,0,0,1,0x0c,0xff,0xff,0x80];
+        let counts = h264_nal_bytes(&annex).unwrap();
+        assert_eq!(counts[1],3); assert_eq!(counts[12],4);
+        assert_eq!(h264_nal_bytes(&[0,0,0,3,0x41,7,8]).unwrap()[1],3);
+        for invalid in [&[][..], &[0,0,1][..], &[0,0,0,2,0x41][..], &[0,0,1,0x80][..]] {
+            assert!(h264_nal_bytes(invalid).is_none());
+        }
+        let mut ambiguous = vec![0,0,1,2,0x41]; ambiguous.resize(262,0xff);
+        assert!(h264_nal_bytes(&ambiguous).is_none());
+    }
     fn parsed(message: Message) -> (u8,u32,u64,Vec<u8>) {
         let Message::Binary(bytes) = message else { panic!("binary expected") };
         let (flags,epoch,created,data) = crate::media_wire::envelope(&bytes).unwrap();
