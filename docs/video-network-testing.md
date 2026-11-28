@@ -213,3 +213,17 @@ SID/代次/租期的完整矩阵，也不记录绑定凭据。
 同机UTC不是网络RTT，canvas读回/轮询不是显示器呈现时间，样本P95不当总体
 分位。此模式只验证交付并量化时延，不自动把低时延体验计为通过。探针SHA256
 记录在media-builds.json；结束恢复丢包和自有事件监听，不操作其他应用。
+
+### 直接IDR与帧率计数门槛
+
+`YOODESK_MEDIA_IDR_PROBE=1`（配合 `YOODESK_H264_NAL_DIAGNOSTICS=1`）在正常
+FPS测量后连续请求三次refresh_video，检查每次恰好一个新epoch、重置Decoder
+后的真实输出、type-5 NAL增量、后一秒无重复关键起点及无媒体缺口/回退。
+`YOODESK_IDR_DIAGNOSTICS=1` 额外输出encoder-created/input-accepted固定事件，
+每进程最多512条，无会话/流身份；accepted仅表示编码器接受输入，实际IDR
+仍必须由NAL和新解码器证据证明。它不验证LTR，也不把观察时间当物理呈现时间。
+
+FPS为计数窗口中的实数，门槛为 `max(target*0.985,target-2)`；默认144仍要求
+至少142。低目标不再使用ceil把相对容差抹成零，例如30允许至少29.55。
+报告明确给出minimumDecodedFps，门槛实现SHA256写入media-builds.json，独立
+3项回归检查144边界、8秒窗口少一帧和全部合法目标的两项容差约束。

@@ -369,7 +369,7 @@ pub fn request_refresh(conn: i32) -> i32 {
         librustdesk::yoodesk_drm_note_healthy_client_refresh(display as usize);
     }
     // 先清理所有观众，再唤醒编码器。反过来会把刚产生的新 IDR 误判成旧包而丢掉。
-    service.set_option_bool(librustdesk::video_service::OPTION_REFRESH, true);
+    service.set_option_bool(librustdesk::video_service::OPTION_REQUEST_IDR, true);
     for id in affected {
         librustdesk::video_service::notify_video_frame_fetched(display as usize, id, None);
     }

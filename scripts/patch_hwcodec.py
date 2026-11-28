@@ -65,6 +65,8 @@ def prepare():
         patch_vram_stage_diagnostics(tree)
         from patch_nvenc_pipeline import patch_nvenc_pipeline
         patch_nvenc_pipeline(tree)
+        from patch_nvenc_idr import patch_hwcodec as patch_nvenc_idr
+        patch_nvenc_idr(tree)
         if sys.platform == "darwin":
             build_file = tree / "build.rs"
             text = build_file.read_text(encoding="utf-8")

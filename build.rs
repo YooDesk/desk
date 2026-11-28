@@ -76,6 +76,7 @@ fn link_engine() {
         "scripts/video_capture_priority.rs",
         "scripts/patch_hwcodec.py",
         "scripts/patch_nvenc_pipeline.py",
+        "scripts/patch_nvenc_idr.py",
         "scripts/patch_video_pipeline.py",
         "engine-patches/nvenc_input_pool.h",
         "scripts/video_pipeline_pacing.rs",

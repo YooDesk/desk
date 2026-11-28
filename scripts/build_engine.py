@@ -89,6 +89,8 @@ def main() -> int:
     patch_video_frame_wait(tree)
     from patch_video_pipeline import patch as patch_video_pipeline
     patch_video_pipeline(tree)
+    from patch_nvenc_idr import patch_rustdesk as patch_nvenc_idr
+    patch_nvenc_idr(tree)
     # Included in vcpkg's port ABI: rebuild native FFmpeg instead of restoring the
     # earlier software-only/native-codec caches under an unchanged port hash.
     port = tree / "res/vcpkg/ffmpeg/portfile.cmake"

@@ -43,7 +43,8 @@ mod tests {
         assert!(Encoder::new(make("h264_nonexistent_nvenc".into()), false).is_err());
         assert_eq!(Encoder::negotiated_codec(), scrap::CodecFormat::H264);
         assert_eq!(HwRamEncoder::try_get(scrap::CodecFormat::H264).unwrap().name, "libx264");
-        assert!(Encoder::new(make("libx264".into()), false).is_ok());
+        let mut software = Encoder::new(make("libx264".into()), false).unwrap();
+        assert!(!software.codec.request_idr().unwrap(), "unsupported encoder must retain existing refresh behavior");
         Encoder::update(EncodingUpdate::Remove(78901));
     }
 }
