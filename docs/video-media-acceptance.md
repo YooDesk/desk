@@ -670,3 +670,24 @@ the same 56 control vectors. Browser channel tests use synthetic channels; these
 are not real WebRTC/network-loss evidence. Product entry points do not import the
 new peer yet. Native v2 channel provisioning, host stream envelope/classifier/ledger
 wiring, reliable receipt forwarding, fallback and real loss acceptance remain pending.
+
+
+### Native v2 Backend reader (2026-11-29)
+
+Connector now has an explicit `read_binary_v2_prefaced` reader for a WS whose
+upgrade has selected v2. It shares the original peer/global memory permits, keeps
+payload opaque, and validates WS/envelope/required-chain metadata before body
+allocation. Source-order state commits only after the full body arrives. Reliable
+class-4 frames do not consume media IDs. Cancellation or truncated input restores
+both memory permits without advancing the chain. There is no magic-byte fallback
+or reinterpretation of a v1 frame. A cloned validator stages atomic acceptance.
+
+Six Backend-reader tests passed (three v1, three v2), including exact byte
+preservation, shared budgets, v1 rejection, invalid source IDs and cancellation
+followed by a valid retry. This reader is not yet selected by the authenticated
+upgrade/bridge path. Flow provisioning, v2 fragment/announcement forwarding and
+host/browser stream wiring remain pending; no runtime capability was enabled.
+
+Connector library strict Clippy also passed on the explicit Windows target with
+no default features and `-D warnings`. The first Clippy invocation could not locate
+the cargo-clippy subcommand; adding the installed toolchain bin to PATH resolved it.
