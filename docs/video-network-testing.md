@@ -169,3 +169,20 @@ UDP 载荷施加 5 Mbps 上限（不计 IP/UDP 头），使用明确的 128 KiB 
 `YOODESK_MEDIA_FAULT=1` 在健康测量后关闭真实普通媒体 DataChannel，验证
 只重开视频到可靠载体、仅回退一次、同一业务会话和 Native peer/ICE 端点、
 继续解码且控制查询有效。它不模拟真实键鼠操作，也不重放输入或文件写入。
+
+### 编码填充与静态画质对照
+
+`YOODESK_H264_NAL_DIAGNOSTICS=1` 在Desk业务端按秒输出累计NAL类型字节、
+piece数及未知封装数，支持Annex B/AVCC；歧义不分类，不改数据或参考策略。
+累计值可能包含预热、弱网和后置画面检查，不当成正式FPS窗口的带宽统计。
+
+`YOODESK_MEDIA_QUALITY=1` 为Gateway的 `media_fps.mjs` 增加测帧结束后的
+固定文字/细线/色块图案。需要Pillow和已校准2560×1440实体桌面，先确认自有
+窗口占有桌面，再只保存中心2160×1040裁剪及浏览器解码裁剪。Python报告RGB
+MSE/MAE/PSNR，不能当作感知质量或所有运动内容的质量。该模式不自动将PSNR
+阈值计入passed；应核对旧/新参考像素相同，再明确比较实际差异与适用范围。
+Canvas读回仅发生在FPS测量后，避免将软件栅格化影响混入吞吐结果。
+
+新运行的 `media-builds.json` 包含质量探针JS/Python的SHA256。使用旧DLL作
+对照时通过 `--desk-library` 指定保存的原文件，其他组件、源图案和夹具保持
+同条件，不修改已安装服务或把不同网络配置的历史数字直接作为配对基线。

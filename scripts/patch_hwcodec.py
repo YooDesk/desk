@@ -61,6 +61,7 @@ def prepare():
             git(tree, "apply", "-", input=payload)
         patch_vram_repeat(tree)
         patch_interactive_latency(tree)
+        patch_nvenc_filler_bandwidth(tree)
         patch_vram_stage_diagnostics(tree)
         from patch_nvenc_pipeline import patch_nvenc_pipeline
         patch_nvenc_pipeline(tree)
@@ -143,6 +144,31 @@ def patch_vram_repeat(tree):
         raise RuntimeError("Review MediaSDK dispatcher linkage")
     text = text.replace(anchor, anchor + '\n        builder.file(mfx_path.join("windows/src/mfx_driver_store_loader.cpp"));')
     source.write_text(text, encoding="utf-8")
+
+
+def patch_nvenc_filler_bandwidth(tree):
+    """Keep the SDK bitrate ceiling without padding simple H.264 images to CBR."""
+    source = tree / "cpp/common/util.cpp"
+    text = source.read_text(encoding="utf-8")
+    anchor = '  std::vector<CodecOptions> codecs = {'
+    if text.count(anchor) != 1:
+        raise RuntimeError("Review NVENC bounded-VBR initialization")
+    text = text.replace(anchor, '''  // Interactive H.264 must not spend the unused budget on filler NALs.
+  // Keep the SDK-selected rate as both average target and peak ceiling.
+  if (name == "h264_nvenc" && rc == RC_CBR) {
+    rc = RC_VBR;
+    c->rc_max_rate = c->bit_rate;
+  }
+''' + anchor, 1)
+    anchor = '''    if (name.find("qsv") != std::string::npos) {
+      c->rc_max_rate = c->bit_rate;
+    }'''
+    if text.count(anchor) != 1:
+        raise RuntimeError("Review NVENC bounded-VBR bitrate reconfiguration")
+    text = text.replace(anchor, '''    if (name.find("qsv") != std::string::npos || name == "h264_nvenc") {
+      c->rc_max_rate = c->bit_rate;
+    }''', 1)
+    source.write_bytes(text.encode("utf-8"))
 
 
 def patch_interactive_latency(tree):
