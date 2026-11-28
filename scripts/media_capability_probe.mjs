@@ -18,7 +18,7 @@ const browser = await chromium.launch({channel: 'msedge', headless: true,
   args: ['--disable-features=WebRtcHideLocalIpsWithMdns']});
 
 try {
-  for (const [legacyNative, requested, production = false] of [[true, true], [false, false], [false, true], [false, true, true]]) {
+  for (const [legacyNative, requested, production = false, profile = 'legacy200'] of [[true, true], [false, false], [false, true], [false, true, true], [false, true, true, 'recovery400']]) {
     const child = spawn(resolve(binary), legacyNative ? ['--legacy'] : production ? ['--production-bridge'] : [], {stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true});
     const lines = createInterface({input: child.stdout});
     let signalChain = Promise.resolve();
@@ -40,9 +40,9 @@ try {
     try {
       await page.exposeFunction('nativeSignal', send);
       await page.addScriptTag({content: source});
-      await page.evaluate(async ({requested, production}) => {
+      await page.evaluate(async ({requested, production, profile}) => {
         const pc = window.pc = new RTCPeerConnection({iceServers: []});
-        const productionPeer = production ? new MediaPeer(pc) : null;
+        const productionPeer = production ? new MediaPeer(pc, {profile}) : null;
         window.result = {mainEcho: false, media: [], reliableControl: 0, reliableText: 0, gaps: 0, remoteChannels: [], failure: null};
         let remoteSet = false;
         const candidates = [];
@@ -93,7 +93,7 @@ try {
           window.result.remoteChannels.push(channel.label);
           if (!requested) {window.result.failure = 'unexpected native-created channel'; return;}
           if (production) {
-            if (channel.label === MEDIA_CAP_PROTOCOL) channel.addEventListener('message', bind);
+            if (channel.label === MEDIA_CAP_PROTOCOL + mediaProfile(profile).suffix) channel.addEventListener('message', bind);
             return;
           }
           channel.binaryType = 'arraybuffer';
@@ -121,7 +121,7 @@ try {
           }
           bind();
         };
-        const main = pc.createDataChannel('raccess.data.v2', {ordered: true, protocol: 'raccess.data.v2' + (requested ? '+media1' : '')});
+        const main = pc.createDataChannel('raccess.data.v2', {ordered: true, protocol: 'raccess.data.v2' + (requested ? mediaProfile(profile).request : '')});
         main.binaryType = 'arraybuffer';
         main.onopen = () => main.send(new TextEncoder().encode('TEST'));
         let reliable = new Uint8Array();
@@ -163,7 +163,7 @@ try {
           pc.addEventListener('icegatheringstatechange', () => {if (pc.iceGatheringState === 'complete') resolve();});
         });
         await window.nativeSignal({type: 'offer', sdp: pc.localDescription.sdp});
-      }, {requested, production});
+      }, {requested, production, profile});
       await page.waitForFunction(() => window.result.mainEcho || window.result.failure, null, {timeout: 15000});
       if (!legacyNative && requested) await page.waitForFunction((production) =>
         (window.result.media.length === 2 && (!production || (window.result.reliableControl === 1 && window.result.reliableText === 1))) || window.result.failure,
@@ -175,7 +175,7 @@ try {
           ((!legacyNative && requested) ? result.media.join(',') !== '1,2' : result.remoteChannels.length !== 0)) {
         throw new Error('media capability compatibility failed: ' + JSON.stringify(result));
       }
-      report.cases.push({legacyNative, requested, production, ...result});
+      report.cases.push({legacyNative, requested, production, profile, ...result});
       // 先通知 fixture 正常退出；避免 PC 主动关闭被当成探针失败。
       send({type: 'stop'});
       const closed = await new Promise((resolve) => {

@@ -200,3 +200,28 @@ H.264 分类和歧义处理可供该工作复用，P4 尚未完成。
 应用写入”不足以保证快速反馈，但不能据此断言真实 TURN 五次缺口都为整窗
 丢失。400 ms 只为下一步显式协商配置的实验依据，尚未改生产参数或证明
 积压、控制延迟和参考链恢复达标。
+
+### 显式恢复配置已接入，性能验收待执行
+
+新增可选 `recovery400` 配置，契约与共享正反向量见
+`protocol/media-recovery400.md` 和 `protocol/media-recovery400-vectors.json`。
+主 DCEP 精确请求 `+media1.recovery400`，配套能力/媒体通道使用独立后缀，
+hello TTL 与 normal 生命周期固定400 ms，接收普通消息无进展等待至少600 ms。
+SDK `connectRTC` 通过 `mediaRecoveryProfile` 显式选择；默认仍为 legacy200。
+历史v1资产和原200 ms校验不变，未改全局RTO、Backend布局或编码策略。
+
+Native和六份浏览器SDK已同步；各自不同的RTC诊断/重连实现保持原有逻辑，
+仅适配恢复配置。共享向量覆盖配置互换、未知配置、版本、预算、重复/转义重复
+字段和数字语义；通道测试覆盖错误生命周期、跨配置通道、迟到普通消息完成与
+有界无进展失败。Gateway嵌入适配器已重建，build检查和Go可执行文件构建通过。
+
+Native完整110项通过、1项既有手工吞吐忽略，all-targets严格Clippy通过；
+前端Gateway110、Desk75、WebService205、SSH/RDP/VNC各23项通过、零跳过，
+前三者启用真实Rust WebSocket续传夹具。初轮Gateway因产物未重建失败已修正，
+未将该轮或未启用夹具的跳过算为最终通过。
+
+`artifacts/media-p3/recovery400-capability-probe.json` 的真实Edge/Native五组
+探针通过，新增配置使用生产Peer/Bridge及浏览器MediaPeer校验通道与opaque
+字节；Access为合成且拒绝业务请求，不是签名业务授权、桌面FPS或弱网体验证据。
+下一步需将配置接入隔离签名桌面验收，比较健康长测、5Mbps、丢包、控制长尾
+与积压；新配置尚未据此获准默认启用，P3及P4–P6仍未完成。
