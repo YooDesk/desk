@@ -566,3 +566,56 @@ Ack、不变更启动状态、延迟基线或解码保留数，并中止不再�
 通过/1项既有手工吞吐忽略，严格Clippy及引擎/DLL重建通过。新公共边界类型
 文档补齐，编译警告保留。追加检查曾因漏传SDK/libclang环境失败，补齐后重新
 执行通过；不把未成功链接的检查算通过。当前未暴露原始PTS丢弃入口。
+
+
+### Dependency v2 receiver implementation (2026-11-29)
+
+The unadvertised `media-receiver-v2.js` candidate is synchronized across Gateway,
+Desk, Webservice, SSH, RDP and VNC. It requires an authenticated flow whose sender
+has already validated contiguous message IDs and the required-picture chain.
+It retains v1 memory/range/message budgets and leaves v1 source unchanged.
+
+A completed later picture may bypass missing disposable IDs only when its required
+parent has been delivered. Known conflicting required descriptors fail closed.
+Drop callbacks run synchronously, in batches of at most 16 sorted decimal IDs,
+before later picture delivery. Retired IDs cannot allocate memory again. Sparse
+skips above 64 IDs request recovery instead of amplifying receipts. Announced final
+disposable pictures can expire without requesting a new epoch. Reliable missing
+parents/start retain the 800 ms recovery allowance. Callback failure/reentry closes
+and releases memory; callback close prevents subsequent decoder delivery.
+
+Verification: each of six SDK copies passed 23 focused tests (12 new receiver-v2,
+9 unchanged receiver-v1, 2 wire-v2), zero skipped. Coverage includes missing parents,
+all-lost and partial disposable pictures, contradiction rejection, receipt ordering,
+batching, exact u64 IDs, sparse IDs, callback failure/close/reentry and startup wait.
+This is unit evidence only: runtime negotiation, authenticated host discard ledger,
+receipt transport and end-to-end network-loss verification are still pending.
+No v2 product entry point or installed service was enabled by this change.
+
+
+### Host discard ledger candidate (2026-11-29)
+
+`src/http/media_discard_v2.rs` now provides a bounded, non-cloneable per-WS ledger.
+Only host-classified, actually fetched pictures can be registered, with source-order
+validation and strictly increasing host PTS. Receipts resolve IDs to host PTS; they
+cannot nominate PTS. Entire batches are rejected before the SDK call if a member is
+required, absent, settled, out of epoch, duplicated or noncanonical. Each active
+epoch requires a successful genuine decoded ACK before discards. SDK failure keeps
+the full ledger intact; successful discards cannot be replayed. Decoded ACKs retire
+only an exact known fetched PTS and its prefix after the SDK operation succeeds.
+
+The production SDK window is included directly in host tests: discarding IDs 2 and
+4 releases their 600 bytes, and the subsequent decoded ACK for ID 3 counts exactly
+one frame / 300 bytes. A mixed disposable/reference batch changes no SDK credits.
+Full Desk host suite: 134 passed, zero skipped. Full frontend suites: Gateway124,
+Desk89, Webservice219, SSH37, RDP37, VNC37 (543 total), zero skipped.
+Host test log: `artifacts/media-p3/v2-ledger-host-tests.log` (ignored local artifact).
+
+This is a candidate primitive, not completed authentication integration. No live
+WS owns this ledger yet. Runtime wiring must create it inside the authenticated
+stream lifecycle and serialize receipt/decoded controls. The existing v1 SDK ACK
+returns success even for ignored PTS; v2 needs a strict accepted-ACK operation before
+using SDK success to open an epoch. Cached/replayed pictures must not fabricate
+fetch ownership. The sender must retain bootstrap pictures reliably until the real
+epoch decode ACK. SDK bridge, source classifier, negotiation and network-loss tests
+remain required before advertising v2. No installed service or E:/YooDesk was changed.

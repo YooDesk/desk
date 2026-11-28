@@ -134,3 +134,5 @@ async fn websocket_write_deadline_releases_stalled_connection() {
     server.abort();
 }
 mod media_lane;
+#[allow(dead_code)] // Unadvertised v2 candidate; not reachable from v1 controls.
+mod media_discard_v2;
