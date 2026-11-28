@@ -5,10 +5,11 @@ use crate::media_wire::{ENVELOPE, MAX_FRAME};
 pub(super) struct StreamWire {
     enabled: bool,
     epoch: u32,
+    bootstrap_pts: Option<i64>,
 }
 
 impl StreamWire {
-    pub fn new(enabled: bool) -> Self { Self {enabled, epoch:0} }
+    pub fn new(enabled: bool) -> Self { Self {enabled, epoch:0, bootstrap_pts:None} }
 
     fn binary(&self, payload: &[u8], flags: u8, epoch: u32) -> Result<Message, ()> {
         if !self.enabled { return Ok(Message::Binary(payload.to_vec().into())); }
@@ -26,11 +27,21 @@ impl StreamWire {
         Ok(Message::Binary(bytes.into()))
     }
 
-    pub fn video(&mut self, payload: &[u8], key: bool) -> Result<Message, ()> {
+    pub fn video(&mut self, payload: &[u8], key: bool, pts: i64) -> Result<Message, ()> {
         if !self.enabled { return self.binary(payload, 0, 0); }
-        if key { self.epoch = self.epoch.checked_add(1).ok_or(())?; }
+        if key {
+            self.epoch = self.epoch.checked_add(1).ok_or(())?;
+            self.bootstrap_pts = Some(pts);
+        }
         if self.epoch == 0 { return Err(()); }
-        self.binary(payload, if key {3} else {0}, self.epoch)
+        // Reordered H.264 decoding may need several inputs before first output.
+        // Protect that bootstrap until a genuine decoded ACK for this epoch;
+        // expiring its deltas can otherwise repeatedly destroy decoder startup.
+        self.binary(payload, if key {3} else if self.bootstrap_pts.is_some() {1} else {0}, self.epoch)
+    }
+
+    pub fn decoded(&mut self, pts: i64) {
+        if self.bootstrap_pts.is_some_and(|start| pts >= start) { self.bootstrap_pts = None; }
     }
 
     pub fn reliable(&self, payload: &[u8]) -> Result<Message, ()> { self.binary(payload, 4, 0) }
@@ -54,21 +65,27 @@ mod tests {
     #[test]
     fn keyframes_start_new_epochs_and_controls_keep_the_reliable_class() {
         let mut wire = StreamWire::new(true);
-        assert!(wire.video(b"delta", false).is_err());
-        let key = parsed(wire.video(b"key", true).unwrap());
+        assert!(wire.video(b"delta", false, 0).is_err());
+        let key = parsed(wire.video(b"key", true, 10).unwrap());
         assert_eq!((key.0,key.1,key.3.as_slice()),(3,1,&b"key"[..])); assert!(key.2 > 0);
-        let delta = parsed(wire.video(b"delta", false).unwrap()); assert_eq!((delta.0,delta.1),(0,1));
+        let delta = parsed(wire.video(b"delta", false, 11).unwrap()); assert_eq!((delta.0,delta.1),(1,1));
+        wire.decoded(9);
+        assert_eq!(parsed(wire.video(b"startup",false,12).unwrap()).0,1);
+        wire.decoded(10);
+        assert_eq!(parsed(wire.video(b"live",false,13).unwrap()).0,0);
         let Message::Text(reset) = wire.reset().unwrap() else {panic!()};
         let reset: serde_json::Value = serde_json::from_str(&reset).unwrap(); assert_eq!(reset["media_epoch"],2);
         let reliable = parsed(wire.reliable(b"cursor/audio").unwrap());
         assert_eq!((reliable.0,reliable.1,reliable.2),(4,0,0));
-        assert_eq!(parsed(wire.video(b"key2",true).unwrap()).1,2);
+        assert_eq!(parsed(wire.video(b"key2",true,20).unwrap()).1,2);
+        wire.decoded(13);
+        assert_eq!(parsed(wire.video(b"startup2",false,21).unwrap()).0,1);
         assert!(wire.reliable(&[]).is_err());
     }
     #[test]
     fn legacy_wire_preserves_original_payload_and_reset() {
         let mut wire = StreamWire::new(false);
-        assert_eq!(wire.video(b"old",false).unwrap().into_data(),b"old"[..]);
+        assert_eq!(wire.video(b"old",false,0).unwrap().into_data(),b"old"[..]);
         assert_eq!(wire.reliable(b"audio").unwrap().into_data(),b"audio"[..]);
         let Message::Text(reset) = wire.reset().unwrap() else {panic!()};
         assert_eq!(reset.as_str(),"{\"type\":\"video_reset\"}");

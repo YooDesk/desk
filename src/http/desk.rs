@@ -1182,7 +1182,9 @@ async fn run_stream(
                         let result = match stream_control(&text) {
                             Ok(StreamControl::VideoReceived { pts }) if pts as i64 <= last_pts => {
                                 let session = Arc::clone(&session);
-                                desktop_media(move || session.ack_video(pts as i64)).await
+                                let result = desktop_media(move || session.ack_video(pts as i64)).await;
+                                if result.is_ok() { wire.decoded(pts as i64); }
+                                result
                             },
                             Ok(StreamControl::VideoReceived { .. }) => break,
                             Ok(StreamControl::RefreshVideo {}) => {
@@ -1230,7 +1232,7 @@ async fn run_stream(
                         if waiting_key && (!key || pts <= last_pts) { continue; }
                         waiting_key = false;
                         last_pts = pts;
-                        let Ok(frame) = wire.video(&frame, key) else { break; };
+                        let Ok(frame) = wire.video(&frame, key, pts) else { break; };
                         if super::send_ws_message(&mut socket, frame)
                             .await
                             .is_err()
