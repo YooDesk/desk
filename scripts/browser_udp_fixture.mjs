@@ -44,6 +44,7 @@ export async function installUdpFixture(context,{delayMs=0}={}) {
   return {
     async drop(value){for(const pending of proxies.values())(await pending).setDrop(value);},
     async loss(percent,seed=1){for(const pending of proxies.values())(await pending).setLoss(percent,seed);},
+    async rate(bitsPerSecond,queueBytes){for(const pending of proxies.values())(await pending).setRate(bitsPerSecond,queueBytes);},
     async stats(){return Promise.all([...proxies.values()].map(async pending=>{
       const proxy=await pending;return {...proxy.stats,endpoints:proxy.endpoints()};
     }));},
