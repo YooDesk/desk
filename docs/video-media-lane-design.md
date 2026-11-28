@@ -1,6 +1,8 @@
 # P3 独立媒体载体：设计起点
 
-状态：调查/设计，尚未修改传输协议或实现媒体通道，不能作为已完成交付。
+状态：P3 实现中。已新增候选协议、边界编解码、接收端重组、Native 会话注册
+与授权升级路径中的媒体桥，并通过真实 Native/Edge 合成字节互通。浏览器
+业务 SDK/Desk 桌面尚未接入，新通道仅在显式标记请求时启用，不能作为完成交付。
 前置 P1/P2 的结果见[开发计划](video-network-plan.md)。本阶段完成仍需版本化
 协议、正反向量、双方实现、真实浏览器/原生互通及丢包验收。
 
@@ -58,3 +60,64 @@ RTP Track 是否能在本机保持已验证的 144 FPS。不能用未经实测�
 
 P3 完成前仍保持现有可靠传输作为已验证模式。P4 的参考帧恢复、P5 的观众隔离和
 P6 的编码协商仍是独立待实现项目，不因新增媒体通道而自动标记完成。
+
+## 已实现与当前验收（2026-11-28）
+
+- 新增 `protocol/media-lane-v1.md`、控制 schema 和共享正反向量，Rust/JS
+  编解码共同验证。保留 u64 消息编号、拒绝重复字段和越界，历史协议未修改。
+- `media-receiver.js` 按 epoch/消息编号重组；每流最多 64 条消息、每消息
+  256 个区间，Peer 共享 64 MiB。只有新增载荷延长停顿期限，完全丢失的末帧
+  由可靠 frame 公告发现；公告只保留元数据，首次载荷到达才分配整帧。
+- 保护仍有进展的大 reset，内存不足时先完成首图消息，再报告后续缺口。
+  正式接入时必须等应用完成首图绘制再刷新，不能交付后立即重置异步解码器。
+- 完整媒体 WS 独立校验 FIN、opcode、mask、规范长度、总预算和 envelope，
+  不能与原可靠 WS parser 的半帧状态混合。Native 读取器先校验固定头和
+  envelope，再申请 Peer/全局各 64 MiB 预算，消息释放或取消后归还许可。
+- `scripts/media_capability_probe.mjs` 与 Connector example 使用真实 Edge
+  和 Native SCTP：旧 Native/新浏览器、新 Native/旧浏览器、新/新三组通过。
+  新/新传输两个完整 WS/envelope 消息，opaque payload 分别为 32771、40003
+  字节，含非对齐分片。报告：`artifacts/media-p3/capability-probe.json`。
+- 当前媒体 JS 专项 12 项、Native 媒体专项 4 项通过。这些证据仅覆盖字节
+  互通与本地边界，不覆盖签名授权、业务桌面、UDP 丢包或 144 FPS。
+- 完整回归：Connector `cargo test --locked` 103 项通过，既有手工吞吐
+  测试 1 项忽略；`cargo clippy --locked --all-targets -- -D warnings` 通过。
+  前端 62 项全部通过（`YOODESK_RESUME_FIXTURE` 指向真实 Native fixture），
+  新增 JS 的 ESLint 通过。前端日志为 `artifacts/media-p3/frontend-tests.tap`。
+
+## 接下来的实施顺序
+
+1. 生产 Peer 注册表绑定已认证会话、根代次和当前 carrier；grant bind、HTTP
+   授权、Backend 101/subprotocol 全部成功后才注册媒体流，撤销/切路清理。
+2. 原生媒体桥共用既有 SID 方向桶；每流 critical/normal 通道有界发送，
+   不允许未提交额度累计突破 burst，直连判断沿用 Native 实际候选对。
+3. 浏览器能力管理与独立媒体 Socket、Desk envelope/epoch 生产端接入，
+   流级回退及解码后恢复；同步其他仓库 SDK 和嵌入资源。
+4. 真授权 Native/Chromium、多路径、撤销和校准弱网/UDP 丢包验收，再完成
+   P4 参考帧恢复、P5 多观众隔离、P6 编码协商。
+
+## Native 生产路径接入进展
+
+`media_session.rs` 注册表绑定已认证 Access、原 SID 速率状态实例、根代次和
+本地实际接受的 carrier。`control_session.rs` 仅响应主通道显式 `+media1`
+标记，Native 主动建立能力通道；旧端不触发额外通道。载体变化、媒体失败或
+根任务结束使媒体失效，主可靠会话继续沿用既有生命周期和动态租约边界。
+
+`tunnel.rs` 仍先执行原 grant/资源授权与签名 Backend context；仅在 Backend
+101 确认 media subprotocol 后创建媒体流，拒绝扩展。每流随机 nonce 必须在
+能力通道确认一次，重放或错误绑定关闭媒体能力。正在创建的通道也计入四流
+名额，取消创建后由同一 Peer 任务清理，无分离的后台任务。
+
+`media_bridge.rs` 对原始 Backend WS 字节逐片申请既有 SID 方向桶额度，成功
+提交后结算，失败余量退款；非视频 envelope 与 WS 控制帧仍走可靠流。没有
+第二个桶，也未改变 Native 实际候选对决定的直连豁免。虚拟时钟测试确认
+可靠媒体控制与既有 HTTP/WS 转发竞争同一方向预算。
+
+真实 Edge 探针新增第四组：运行生产 `with_peer`、流绑定和 `media_bridge`
+实现，两个视频消息走媒体，另一个非视频消息走可靠主流，均完整收到。
+报告为 `artifacts/media-p3/capability-production-probe.json`。此组明确使用
+合成 Access 并拒绝业务请求；不证明完整签名授权、业务 Backend、TURN/WSS、
+撤销或桌面 FPS。原生产 control_session/HTTP 升级路径尚需真实业务集成验收。
+
+全套并发测试曾暴露新增取消夹具依赖首轮 poll 调度的断言问题：Peer driver
+尚持创建锁时，名额已预留而通道未创建。已改为等待实际通道记录，再取消并
+验证关闭；不能把一次 pending 当成通道已经存在。
