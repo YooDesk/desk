@@ -241,3 +241,16 @@ Windows x64先准备固定hwcodec树，再运行
 的H.264驱动能力；输出每个cap的status/value，查询失败不能冒充value=0的
 不支持。适配器选择不唯一则拒绝，不记录名称/LUID/会话凭据。结果不是编码、
 解码、画质或LTR恢复实测，不作为P4完成标志。
+
+### 原生参考与独立丢帧解码实验
+
+`YOODESK_NVENC_REFERENCE_MODE=native|manual` 是显式实验，不改变默认驱动。
+native为原生VBR基线；manual交替提交参考与非参考P。实际输出标记必须来自
+生产编码回调且匹配目标帧率；仍经其他路径编码的画面不能冒充实验生效。
+配合 `YOODESK_H264_NAL_DIAGNOSTICS=1` 记录实际参考VCL分布，未知输入不推断。
+
+`YOODESK_MEDIA_NONREF_DECODE=1` 在FPS测量后启动第二真实WebCodecs解码器，
+由既有刷新操作取得新IDR。产品解码与ACK保持完整，只有第二解码器跳过保守
+识别的非参考P。完整原生解码平面异步复制/哈希后按timestamp比较，像素/哈希
+只驻留有界内存，不写报告；要求单一不中断解码代次。它验证编码依赖基础，
+不把局部客户端跳帧当成已实现的网络丢弃、SDK丢弃回执或LTR恢复。
