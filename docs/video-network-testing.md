@@ -128,3 +128,21 @@ node --test scripts/udp_ice_proxy.test.mjs
 
 不要依赖当前 Edge 的 CDP `packetLoss` 配置作为实际丢包证据：校准已发现
 设置成功但 DataChannel 仍完整交付。保留失败报告，使用上述实际 UDP 代理。
+
+使用 UDP 桌面结果前，还要运行高吞吐校准，不能只验证四字节 SCTP 回声：
+
+```powershell
+node scripts/udp_ice_proxy_calibrate.mjs artifacts/media-p3/udp-capacity-calibration.json
+```
+
+该校准在 40 Mbps 下逐包验证 0/50 ms 与 0/5% 丢包的四个组合，接收端保留
+Windows 默认的 64 KiB socket 缓冲；要求所有输入包被代理计数，接收数量
+精确等于输入减去显式丢弃数，不能有未计数的内核丢包或队列溢出。
+
+Windows 测试进程通过 `udp_clock.mjs` 加载本地 N-API 计时辅助模块，临时
+请求 1 ms 计时精度，并在 Node 环境退出时释放请求；不改变保存的系统设置。
+首次运行使用 Visual Studio 2022 x64 编译 `windows_udp_clock.cc` 到忽略的
+`artifacts/media-p3/udp_clock.node`，或预先执行 `scripts/build_udp_clock.cmd`。
+源码/构建文件较新时会重新编译。UDP 代理使用有限 1 MiB 收发 socket 缓冲、
+每向 512 KiB 用户态延迟队列，每批最多交付 16 个数据报，防止定时器迟到
+导致人工突发。具体延迟以校准报告的实际分位数为准，不以配置值代替。

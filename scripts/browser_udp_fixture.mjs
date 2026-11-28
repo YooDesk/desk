@@ -2,10 +2,10 @@ import {createIceProxy} from './udp_ice_proxy.mjs';
 
 // Install before navigation. Only ICE candidates are rewritten; product
 // signaling, signed authorization, DTLS and DataChannel handlers stay intact.
-export async function installUdpFixture(context) {
+export async function installUdpFixture(context,{delayMs=0}={}) {
   const proxies=new Map();
   await context.exposeFunction('__fixtureIce',async({id,kind,value})=>{
-    if(!proxies.has(id))proxies.set(id,createIceProxy());
+    if(!proxies.has(id))proxies.set(id,createIceProxy().then(proxy=>{proxy.setDelay(delayMs);return proxy;}));
     const proxy=await proxies.get(id);
     if(kind==='sdp')return proxy.sdp(value,'native');
     if(!value?.candidate)return value;

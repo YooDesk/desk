@@ -3,21 +3,53 @@ import dgram from 'node:dgram';
 import {networkInterfaces} from 'node:os';
 import {once} from 'node:events';
 import assert from 'node:assert/strict';
+import {enableUdpClock} from './udp_clock.mjs';
 
 export async function createIceProxy() {
+  const clock=enableUdpClock();
   const addresses=Object.values(networkInterfaces()).flat().filter(x=>x.family==='IPv4'&&!x.internal).map(x=>x.address);
   assert(addresses.length,'an active IPv4 interface is required');
   const host=addresses[0],a=dgram.createSocket('udp4'),b=dgram.createSocket('udp4');
-  for(const socket of [a,b]){socket.bind(0,host);await once(socket,'listening');}
-  let browser,native,drop=false,lossPercent=0,seed=1;
-  const stats={received:0,forwarded:0,dropped:0,rejected:0,bytes:0};
+  for(const socket of [a,b]){
+    socket.bind(0,host);await once(socket,'listening');
+    // Windows defaults to 64 KiB: a timer-batched 40 Mbps burst can overflow
+    // before Node emits a 'message', invisible to the explicit loss counters.
+    socket.setRecvBufferSize(1024*1024);socket.setSendBufferSize(1024*1024);
+  }
+  let browser,native,drop=false,lossPercent=0,seed=1,delayMs=0;
+  const queues=new Map([a,b].map(socket=>[socket,{items:[],bytes:0,timer:null}]));
+  const stats={received:0,forwarded:0,dropped:0,rejected:0,bytes:0,queueDropped:0,queuedBytes:0,peakQueuedBytes:0,
+    deliveryLateMaxMs:0,deliveryLateOver10Ms:0,deliveryLateOver50Ms:0};
+  function deliver(socket,peer,data){stats.forwarded++;stats.bytes+=data.length;socket.send(data,peer.port,peer.address);}
+  function flush(socket){
+    const queue=queues.get(socket);queue.timer=null;
+    const now=performance.now();
+    // A late timer must not release the entire backlog as one artificial UDP
+    // burst into a browser's small socket buffer. Yield after at most 19 KiB.
+    let batch=0;
+    while(queue.items.length&&queue.items[0].due<=now&&batch++<16){
+      const item=queue.items.shift();queue.bytes-=item.data.length;stats.queuedBytes-=item.data.length;
+      const late=Math.max(0,performance.now()-item.due);
+      stats.deliveryLateMaxMs=Math.max(stats.deliveryLateMaxMs,late);
+      if(late>10)stats.deliveryLateOver10Ms++;
+      if(late>50)stats.deliveryLateOver50Ms++;
+      deliver(socket,item.peer,item.data);
+    }
+    if(queue.items.length)queue.timer=setTimeout(()=>flush(socket),Math.max(1,queue.items[0].due-performance.now()));
+  }
   function forward(socket,peer,expected,data,info){
     stats.received++;
     if(!peer||!expected||info.address!==expected.address||info.port!==expected.port){stats.rejected++;return;}
     seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
     if(drop||(seed>>>0)/4294967296*100<lossPercent){stats.dropped++;return;}
-    stats.forwarded++;stats.bytes+=data.length;
-    socket.send(data,peer.port,peer.address);
+    if(!delayMs){deliver(socket,peer,data);return;}
+    const queue=queues.get(socket);
+    if(queue.bytes+data.length>512*1024){stats.dropped++;stats.queueDropped++;return;}
+    // One timer per direction; absolute deadlines avoid Windows timer drift.
+    const due=Math.max(performance.now()+delayMs,queue.items.at(-1)?.due??0);
+    queue.items.push({data,peer,due});queue.bytes+=data.length;stats.queuedBytes+=data.length;
+    stats.peakQueuedBytes=Math.max(stats.peakQueuedBytes,stats.queuedBytes);
+    if(!queue.timer)queue.timer=setTimeout(()=>flush(socket),Math.max(1,due-performance.now()));
   }
   a.on('message',(data,info)=>forward(b,browser,native,data,info));
   b.on('message',(data,info)=>forward(a,native,browser,data,info));
@@ -38,11 +70,17 @@ export async function createIceProxy() {
     }).join('\r\n');
   }
   return {host,stats,sdp,rewrite,setDrop(value){drop=value;},
+    setDelay(milliseconds){assert(Number.isFinite(milliseconds)&&milliseconds>=0&&milliseconds<=500);delayMs=milliseconds;},
     setLoss(percent,initialSeed=1){
       assert(Number.isFinite(percent)&&percent>=0&&percent<=100);
       assert(Number.isInteger(initialSeed)&&initialSeed>0&&initialSeed<=0xffffffff);
       lossPercent=percent;seed=initialSeed;
     },
-    endpoints(){return {browser,native,a:a.address(),b:b.address()};},
-    async close(){await Promise.all([a,b].map(socket=>new Promise(resolve=>socket.close(resolve))));}};
+    endpoints(){return {browser,native,a:a.address(),b:b.address(),clock,
+      buffers:{receiveBytes:a.getRecvBufferSize(),sendBytes:a.getSendBufferSize()}};},
+    async close(){
+      for(const queue of queues.values()){clearTimeout(queue.timer);queue.items=[];queue.bytes=0;}
+      stats.queuedBytes=0;
+      await Promise.all([a,b].map(socket=>new Promise(resolve=>socket.close(resolve))));
+    }};
 }
