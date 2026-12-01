@@ -50,6 +50,16 @@ test('Connector upload stays on the SDK fetch path', async () => {
   assert.equal(sent.length, 0);
   assert.equal(fetched.length, 1);
   assert.equal(fetched[0].init.headers['X-Desk-Transfer-ID'], '7');
+  assert.equal(fetched[0].init.raccessLane, 'bulk');
+});
+
+test('Desk file endpoints mark bulk locally while input stays interactive', async () => {
+  const {context, fetched} = fixture(true);
+  await context.rawRequest('POST','/desk/api/endpoint/',{action:'files.read',transfer_id:7,offset:0});
+  await context.rawRequest('POST','/desk/api/input/',{action:'input.release'});
+  assert.equal(fetched[0].init.raccessLane,'bulk');
+  assert.equal(fetched[1].init.raccessLane,undefined);
+  assert.equal(Object.keys(fetched[0].init.headers).some(name => /lane/i.test(name)),false);
 });
 
 test('upload cancellation sends no pre-aborted request and stops an active request once', async () => {

@@ -55,6 +55,10 @@ impl CapacityProbe {
 
 pub struct Window {
     pending: VecDeque<Pending>,
+    retired: VecDeque<i64>,
+    // Diagnostic history only; never accepted as ownership or decode credit.
+    evicted_retired: VecDeque<i64>,
+    retired_evictions: u64,
     bytes: usize,
     blocked: bool,
     fps: u32,
@@ -79,7 +83,8 @@ pub struct Discard { pub release_sdk: bool, pub bytes: usize }
 
 impl Window {
     pub fn new(fps: u32, kbps: u32) -> Self {
-        Self { pending: VecDeque::new(), bytes: 0, blocked: false, fps: fps.clamp(1, 144),
+        Self { pending: VecDeque::new(), retired: VecDeque::new(), evicted_retired: VecDeque::new(), retired_evictions: 0,
+            bytes: 0, blocked: false, fps: fps.clamp(1, 144),
             kbps: kbps.max(1), bootstrap: true, decoder_reserve: BOOTSTRAP_FRAMES,
             last_frame_bytes: 0, latency: VecDeque::new(), baseline_ms: None,
             average_frame_bytes: 0, capacity: CapacityProbe::default() }
@@ -129,7 +134,10 @@ impl Window {
     pub fn admit(&mut self, pts: i64, at: Instant, bytes: usize) -> Option<bool> {
         // SDK 的 fetched 通知按连接而非帧匹配。旧额度和已经在编码的一帧可能
         // 在软预算暂停后到达；仍收下并停止发新额度，不把正常竞争误判为参考链损坏。
-        if self.pending.len() >= self.frame_limit() || bytes > MAX_BYTES.saturating_sub(self.bytes) { return None; }
+        // frame_limit controls future fetch credit. Already encoded pictures
+        // may still arrive after that pause; retain their chain within the
+        // unchanged hard ownership limits instead of forcing another reset.
+        if self.pending.len() >= MAX_FRAMES || bytes > MAX_BYTES.saturating_sub(self.bytes) { return None; }
         if self.pending.back().is_some_and(|p| pts <= p.pts) { return None; }
         self.pending.push_back(Pending { pts, at, bytes, fetched: false });
         self.bytes += bytes;
@@ -149,9 +157,54 @@ impl Window {
         }
     }
 
+    /// One SDK message can contain several pictures. Reserve all of them before
+    /// committing ownership, and return just one source-message fetch credit.
+    pub fn admit_batch(&mut self, pictures: &[(i64, Instant, usize)]) -> Option<bool> {
+        if pictures.is_empty() || pictures.len() > MAX_FRAMES.saturating_sub(self.pending.len()) { return None; }
+        let mut last = self.pending.back().map(|p| p.pts);
+        let mut total = self.bytes;
+        for &(pts, _, bytes) in pictures {
+            if bytes == 0 || last.is_some_and(|last| pts <= last) { return None; }
+            total = total.checked_add(bytes)?;
+            if total > MAX_BYTES { return None; }
+            last = Some(pts);
+        }
+        let mut release = false;
+        for &(pts, at, bytes) in pictures {
+            release = self.admit(pts,at,bytes).expect("validated batch reservation");
+        }
+        Some(release)
+    }
+
     /// Snapshot of actual fetched ownership, without releasing credit or feedback.
     pub fn is_fetched(&self, pts: i64) -> bool {
         self.pending.iter().any(|pending| pending.pts == pts && pending.fetched)
+    }
+
+    /// Host-proved disposable settlement, including reset-retired fetched proofs.
+    /// The Host must validate stream/message identity and original decoded-epoch
+    /// qualification first. Retired proof consumption never releases new credit.
+    pub fn settle_discard_batch(&mut self, pts: &[i64]) -> Option<Discard> {
+        if pts.is_empty() || pts.len()>16 || pts.windows(2).any(|p|p[0]>=p[1]) {return None;}
+        let mut current=Vec::with_capacity(pts.len());
+        for &pts in pts {
+            match self.pending.iter().position(|p|p.pts==pts) {
+                Some(index)=>{
+                    if self.bootstrap || !self.pending[index].fetched || self.retired.contains(&pts) {return None;}
+                    current.push(index);
+                }
+                None=>if !self.retired.contains(&pts) {return None;},
+            }
+        }
+        // Full batch validation precedes mutation of either proof set.
+        let mut bytes=0;
+        for index in current.into_iter().rev() {bytes+=self.pending.remove(index).unwrap().bytes;}
+        self.retired.retain(|retired|!pts.contains(retired));
+        self.bytes-=bytes;
+        let release_sdk=if bytes>0 {
+            self.capacity=CapacityProbe::default();self.release_if_ready()
+        }else{false};
+        Some(Discard {release_sdk,bytes})
     }
 
     pub fn ack(&mut self, pts: i64) -> Option<Ack> {
@@ -231,15 +284,119 @@ impl Window {
     pub fn usage(&self) -> (usize, usize, bool) { (self.pending.len(), self.bytes, self.blocked) }
     pub fn decoder_reserve(&self) -> usize { self.decoder_reserve }
     pub fn clear(&mut self) {
+        for entry in &self.pending {
+            if entry.fetched {
+                if self.retired.len() == MAX_FRAMES {
+                    if let Some(pts)=self.retired.pop_front() {
+                        if self.evicted_retired.len()==MAX_FRAMES {self.evicted_retired.pop_front();}
+                        self.evicted_retired.push_back(pts);
+                        self.retired_evictions=self.retired_evictions.saturating_add(1);
+                    }
+                }
+                self.retired.push_back(entry.pts);
+            }
+        }
         self.pending.clear(); self.bytes = 0; self.blocked = false;
         self.bootstrap = true; self.decoder_reserve = BOOTSTRAP_FRAMES; self.last_frame_bytes = 0;
         self.capacity = CapacityProbe::default();
+    }
+    /// One-use proof of a fetched credit invalidated by an SDK reset.
+    pub fn take_retired(&mut self, pts: i64) -> bool {
+        let Some(index) = self.retired.iter().position(|value| *value == pts) else { return false; };
+        self.retired.remove(index);true
+    }
+    pub fn ack_diagnostics(&self,pts:i64)->(&'static str,usize,usize,u64) {
+        let relation=if let Some(index)=self.pending.iter().position(|entry|entry.pts==pts) {
+            if !self.pending[index].fetched {"unfetched"}
+            else if self.pending.iter().take(index).any(|entry|!entry.fetched) {"blocked-by-unfetched"}
+            else {"pending-fetched"}
+        } else if self.retired.contains(&pts) {"reset-retired"}
+        else if self.evicted_retired.contains(&pts) {"evicted-reset-retired"}
+        else {"unmapped"};
+        (relation,self.pending.len(),self.retired.len(),self.retired_evictions)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diagnostic_classes_do_not_change_fetched_ownership() {
+        let mut window=Window::default();let now=Instant::now();
+        window.admit(1,now,100).unwrap();window.admit(2,now,100).unwrap();window.fetched(2);
+        let before=window.usage();
+        assert_eq!(window.ack_diagnostics(1).0,"unfetched");
+        assert_eq!(window.ack_diagnostics(2).0,"blocked-by-unfetched");
+        assert_eq!(window.ack_diagnostics(3).0,"unmapped");
+        assert_eq!(window.usage(),before);assert!(window.ack(2).is_none());
+        window.fetched(1);assert_eq!(window.ack_diagnostics(2).0,"pending-fetched");
+        assert_eq!(window.ack(2).unwrap().frames,2);
+        assert_eq!(window.ack_diagnostics(2).0,"unmapped");
+    }
+    #[test]
+    fn batch_ownership_is_atomic_and_each_picture_requires_fetch() {
+        let now=std::time::Instant::now();
+        let mut window=super::Window::default();
+        for pictures in [vec![(1,now,10),(1,now,20)],vec![(1,now,10),(2,now,super::MAX_BYTES)],
+            vec![(1,now,0)],(0..super::MAX_FRAMES as i64+1).map(|pts|(pts,now,1)).collect()] {
+            assert!(window.admit_batch(&pictures).is_none());
+            assert_eq!(window.usage(),(0,0,false));
+        }
+        assert_eq!(window.admit_batch(&[(1,now,10),(2,now,20)]),Some(true));
+        assert_eq!(window.usage().0,2);
+        assert!(window.ack(2).is_none());
+        window.fetched(2);
+        assert!(window.ack(2).is_none());
+        window.fetched(1);
+        let ack=window.ack(1).unwrap();
+        assert_eq!((ack.frames,ack.bytes),(1,10));
+        assert_eq!(window.usage().0,1);
+        let ack=window.ack(2).unwrap();
+        assert_eq!((ack.frames,ack.bytes),(1,20));
+    }
     use super::*;
+
+    #[test]
+    fn reset_discard_proofs_are_atomic_and_cannot_unlock_new_bootstrap() {
+        let mut window=Window::default();let now=Instant::now();
+        window.admit(0,now,100).unwrap();window.fetched(0);window.ack(0).unwrap();
+        window.admit(1,now,100).unwrap();window.fetched(1);
+        window.admit(2,now,100).unwrap(); // never fetched: no retirement proof
+        window.clear();window.admit(10,now,300).unwrap();window.fetched(10);
+        window.admit(11,now,200).unwrap();window.fetched(11);
+        let before=window.usage();let baseline=window.baseline_ms;
+        for batch in [&[1,10][..],&[1,2][..],&[1,99][..],&[1,1][..]] {
+            assert!(window.settle_discard_batch(batch).is_none());
+            assert_eq!(window.usage(),before);assert!(window.retired.contains(&1));
+        }
+        let settled=window.settle_discard_batch(&[1]).unwrap();
+        assert_eq!(settled.bytes,0);assert!(!settled.release_sdk);
+        assert_eq!(window.usage(),before);assert_eq!(window.baseline_ms,baseline);
+        assert!(window.bootstrap);assert!(window.settle_discard_batch(&[1]).is_none());
+        assert!(!window.take_retired(1));assert!(window.ack(1).is_none());
+        window.ack(10).unwrap();assert!(!window.bootstrap);
+        assert_eq!(window.settle_discard_batch(&[11]).unwrap().bytes,200);
+        assert_eq!(window.usage().0,0);
+    }
+
+    #[test]
+    fn reset_retains_only_bounded_once_fetched_proofs() {
+        let mut window=Window::default();let now=Instant::now();
+        for pts in 0..130 {
+            window.admit(pts,now,100).unwrap();
+            if pts!=129 { window.fetched(pts); }
+            window.clear();
+        }
+        assert_eq!(window.ack_diagnostics(64),("evicted-reset-retired",0,64,65));
+        assert!(window.ack(64).is_none(),"diagnostic history must not restore ownership");
+        assert_eq!(window.ack_diagnostics(65).0,"reset-retired");
+        assert!(!window.take_retired(64));assert!(window.take_retired(65));
+        assert_eq!(window.ack_diagnostics(65).0,"unmapped");
+        assert!(!window.take_retired(65));assert!(!window.take_retired(129));
+        window.admit(130,now,100).unwrap();window.fetched(130);
+        assert!(!window.take_retired(130));
+        assert_eq!(window.ack(130).unwrap().frames,1);
+        assert!(window.take_retired(128));assert!(!window.take_retired(999));
+    }
 
     #[test]
     fn discard_requires_real_startup_and_fetch_and_never_creates_decode_samples() {
@@ -310,6 +467,40 @@ mod tests {
     }
 
     #[test]
+    fn already_encoded_tail_after_soft_pause_remains_ackable_without_new_credit() {
+        let now = Instant::now();
+        let mut window = Window::default();
+        for pts in 0..BOOTSTRAP_FRAMES as i64 {
+            assert_eq!(window.admit(pts, now, 1000), Some(pts + 1 < BOOTSTRAP_FRAMES as i64));
+            window.fetched(pts);
+        }
+        let tail = BOOTSTRAP_FRAMES as i64;
+        assert_eq!(window.admit_batch(&[(tail, now, 1000), (tail + 1, now, 1000)]), Some(false));
+        assert_eq!(window.usage(), (BOOTSTRAP_FRAMES + 2, (BOOTSTRAP_FRAMES + 2) * 1000, true));
+        assert!(window.ack(tail + 1).is_none());
+        window.fetched(tail); window.fetched(tail + 1);
+        let ack = window.ack(tail + 1).unwrap();
+        assert_eq!(ack.frames, BOOTSTRAP_FRAMES + 2);
+        assert!(ack.release_sdk);
+        assert!(window.ack(tail + 1).is_none());
+    }
+
+    #[test]
+    fn ignored_soft_pause_still_cannot_exceed_hard_frame_ownership() {
+        let now = Instant::now();
+        let mut window = Window::default();
+        for pts in 0..MAX_FRAMES as i64 {
+            assert_eq!(window.admit(pts, now, 1), Some(pts + 1 < BOOTSTRAP_FRAMES as i64));
+        }
+        let before = window.usage();
+        assert_eq!(before, (MAX_FRAMES, MAX_FRAMES, true));
+        assert!(window.admit(MAX_FRAMES as i64, now, 1).is_none());
+        assert!(window.admit_batch(&[(MAX_FRAMES as i64, now, 1)]).is_none());
+        assert_eq!(window.usage(), before);
+        assert!(window.ack(MAX_FRAMES as i64 - 1).is_none());
+    }
+
+    #[test]
     fn slow_viewer_is_bounded_and_only_real_fetched_acks_release_credit_once() {
         let mut window = Window::default();
         for pts in 0..BOOTSTRAP_FRAMES as i64 {
@@ -318,7 +509,8 @@ mod tests {
             window.fetched(pts);
             window.fetched(pts);
         }
-        assert!(window.admit(100, Instant::now(), 1).is_none());
+        assert_eq!(window.admit(BOOTSTRAP_FRAMES as i64, Instant::now(), 1), Some(false));
+        window.fetched(BOOTSTRAP_FRAMES as i64);
         assert!(window.ack(100).is_none());
         assert!(window.ack(2).unwrap().release_sdk);
         assert!(window.ack(2).is_none());

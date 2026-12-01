@@ -60,6 +60,7 @@ export class ResumableCarrier {
     return {
       flush: () => this.#flush(carrier),
       receive: (frame) => this.#receive(carrier, frame),
+      progress: () => ({sent: carrier.cursor, acknowledged: this.#acked}),
       detach: () => {
         if (this.#carrier === carrier) this.#carrier = undefined;
       },

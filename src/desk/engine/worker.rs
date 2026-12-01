@@ -15,6 +15,18 @@ fn invalid(message: &str) -> io::Error {
 fn engine_error() -> ApiError {
     ApiError::new(503, codes::DESK_ENGINE, "desktop worker operation failed")
 }
+fn u32_arg(args: &Value, name: &str) -> Result<u32, ApiError> {
+    args[name].as_u64().and_then(|value| u32::try_from(value).ok()).ok_or_else(engine_error)
+}
+fn video_decoding(args: &Value) -> Result<super::VideoDecoding, ApiError> {
+    super::VideoDecoding::parse(u32_arg(args,"mask")?,u32_arg(args,"preferred")?)
+}
+
+fn poll_v3_conn(args:&Value)->Result<i32,ApiError> {
+    if args.as_object().is_none_or(|object|object.len()!=1) {return Err(engine_error());}
+    args["conn"].as_i64().and_then(|conn|i32::try_from(conn).ok()).filter(|conn|*conn>0).ok_or_else(engine_error)
+}
+
 fn file_cursor(args: &Value) -> Result<(i32, i32, u64), ApiError> {
     let invalid = || ApiError::new(400, codes::INVALID_REQUEST, "invalid file cursor");
     let object = args.as_object().ok_or_else(invalid)?;
@@ -112,7 +124,7 @@ fn serve_with_policy<S: Read + Write>(file: &mut S, login_window: bool) -> io::R
             caps.audio = false;
             caps.file_transfer = false;
             Ok(Reply {
-                value: serde_json::to_value(caps).expect("DeskCapabilities is serializable"),
+                value: super::video_poll::capability_value(caps),
                 bytes: Vec::new(),
             })
         } else if login_window && op == "poll_audio" {
@@ -126,16 +138,22 @@ fn serve_with_policy<S: Read + Write>(file: &mut S, login_window: bool) -> io::R
                 op,
                 "displays"
                     | "subscribe"
+                    | "subscribe_v2"
+                    | "video_codecs_v2"
+                    | "video_policy_v1"
                     | "unsubscribe"
                     | "unsubscribe_conn"
                     | "replay_keyframe"
                     | "replay_cursor"
                     | "ack_video"
                     | "ack_video_strict"
+                    | "ack_video_v2"
                     | "video_is_fetched"
                     | "discard_video"
                     | "refresh_video"
                     | "poll"
+                    | "poll_v2"
+                    | "poll_v3"
                     | "poll_cursor"
                     | "input.create"
                     | "input.mouse"
@@ -215,23 +233,30 @@ fn dispatch(
             value = serde_json::to_value(engine.displays()?).map_err(|_| engine_error())?
         }
         "capabilities" => {
-            value = serde_json::to_value(engine.capabilities()).map_err(|_| engine_error())?
+            value = super::video_poll::capability_value(engine.capabilities())
         }
-        "subscribe" => engine.subscribe(
-            args["display"].as_u64().ok_or_else(engine_error)? as u32,
-            conn,
-            crate::desk::encode::EncoderSettings {
-                fps: args["fps"].as_u64().ok_or_else(engine_error)? as u32,
-                bitrate_bps: args["bitrate"].as_u64().ok_or_else(engine_error)? as u32,
+        "subscribe" | "subscribe_v2" => {
+            let display = u32_arg(&args,"display")?;
+            let settings = crate::desk::encode::EncoderSettings {
+                fps: u32_arg(&args,"fps")?,
+                bitrate_bps: u32_arg(&args,"bitrate")?,
                 ..Default::default()
-            },
-        )?,
+            };
+            if op == "subscribe_v2" { engine.subscribe_v2(display,conn,settings,video_decoding(&args)?)?; }
+            else { engine.subscribe(display,conn,settings)?; }
+        }
+        "video_policy_v1" => {
+            engine.video_reference_policy(super::video_policy::parse(&args)?)?;
+            value = json!({});
+        }
+        "video_codecs_v2" => engine.video_codecs_v2(conn,video_decoding(&args)?)?,
         "unsubscribe" => engine.unsubscribe()?,
         "unsubscribe_conn" => engine.unsubscribe_conn(conn)?,
         "replay_keyframe" => engine.replay_keyframe(conn)?,
         "replay_cursor" => engine.replay_cursor(conn)?,
         "ack_video" => engine.ack_video(conn, args["pts"].as_i64().ok_or_else(engine_error)?)?,
         "ack_video_strict" => engine.ack_video_strict(conn, args["pts"].as_i64().ok_or_else(engine_error)?)?,
+        "ack_video_v2" => { value=json!(engine.ack_video_v2(conn,args["pts"].as_i64().ok_or_else(engine_error)?)?); }
         "video_is_fetched" => {
             value = json!(engine.video_is_fetched(conn, args["pts"].as_i64().ok_or_else(engine_error)?)?);
         }
@@ -249,6 +274,16 @@ fn dispatch(
                 bytes = frame;
                 value = json!({"present":true,"key":key,"pts":pts});
             }
+        }
+        "poll_v2" => {
+            if let Some(packet) = engine.poll_encoded_native_v2(conn, Duration::ZERO)? {
+                bytes = packet.data;
+                value = json!({"present":true,"key":packet.key,"pts":packet.pts,"codec":packet.codec as u32});
+            } else { value = json!({"present":false}); }
+        }
+        "poll_v3" => {
+            let conn=poll_v3_conn(&args)?;
+            return Ok(super::video_poll::encode(engine.poll_encoded_native_v3(conn,Duration::ZERO)?));
         }
         "poll_cursor" => {
             if let Some((cursor, shape)) = engine.poll_cursor(conn)? {
@@ -329,6 +364,31 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn v3_poll_args_require_one_positive_bounded_connection() {
+        assert_eq!(poll_v3_conn(&json!({"conn":1})).unwrap(),1);
+        for value in [json!({}),json!({"conn":0}),json!({"conn":-1}),json!({"conn":true}),
+            json!({"conn":2147483648u64}),json!({"conn":1,"extra":0}),Value::Null] {
+            assert!(poll_v3_conn(&value).is_err());
+        }
+    }
+
+    #[test]
+    fn video_capabilities_reject_missing_unknown_and_overflow_values() {
+        for mask in 1..=7 {
+            assert!(video_decoding(&json!({"mask":mask,"preferred":0})).is_ok());
+            for (preferred,bit) in [(1,1),(2,2),(3,4)] {
+                assert_eq!(video_decoding(&json!({"mask":mask,"preferred":preferred})).is_ok(),mask & bit != 0);
+            }
+        }
+        for args in [json!({}),json!({"mask":1}),json!({"mask":0,"preferred":0}),
+            json!({"mask":8,"preferred":0}),json!({"mask":7,"preferred":4}),
+            json!({"mask":"7","preferred":0}),json!({"mask":7,"preferred":null}),
+            json!({"mask":4294967297_u64,"preferred":1}),json!({"mask":1,"preferred":4294967297_u64})] {
+            assert!(video_decoding(&args).is_err());
+        }
+        assert!(u32_arg(&json!({"display":4294967296_u64}),"display").is_err());
+    }
 
     #[test]
     fn malformed_discard_batches_are_rejected_before_sdk_dispatch() {

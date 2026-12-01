@@ -82,6 +82,11 @@ unsafe extern "C" fn start(
                 return Err(error("host/plugin ABI mismatch"));
             }
             let start: Start = decode(input, len)?;
+            #[cfg(not(feature="desk-engine"))]
+            if start.config.video_reference_policy_v1!=0 {
+                return Err(error("video reference policy requires the native Desk engine"));
+            }
+
             if start.token.len() != 64 {
                 return Err(error("invalid plugin transport token"));
             }

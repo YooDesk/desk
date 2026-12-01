@@ -1,4 +1,8 @@
 
+## 2026-12-01 Shared SDK QoS regression
+
+Added a local test in desk-engine/src/video_bridge.rs against the pinned SDK's private controller instance, covering shared slowdown, resistance to a fast viewer masking a slow one, and FPS recovery after the slow viewer leaves. This reuses the original QoS rather than copying its rules or adding an algorithm/platform path. The SDK production source and ABI are unchanged. The test respects the existing startup/bitrate cooldown and is not physical multi-viewer acceptance; details and evidence hashes are in PROGRESS and the weak-network handoff.
+
 ## 2026-11-12 Android and account devices
 
 Migrated upstream `c0975f27b05dc33dd303742cea519f390552fb4c` from the read-only `E:/YooDesk` checkout.
@@ -59,3 +63,29 @@ to 32 slots), while lagging readers still trigger bounded recovery.
 Local validation uses the exact pinned CI dependency SDK. Final Windows
 acceptance must also use a plugin artifact matching its successful CI commit;
 local diagnostic builds are explicitly labeled separately.
+# 2026-11-30 显式角色RTC入口
+
+frontend transport/rtc.js接入可选carrierLane与新增carrier-lane-bootstrap.js，基于现有信令适配与绑定契约；默认连接不变，新路径尚未被业务入口启用。前端完整测试结果与未完成产品接入见PROGRESS.md及弱网交接文档；无发布、部署或协议历史资产改写。
+
+# 2026-11-30 三角色浏览器组
+
+新增carrier-lane-session模块、MediaPeerV2能力等待及rtc媒体角色入口，preferred仅在显式prepare.carrierLanes时选择新组。browser_static文件入口设置本地fetch init路由提示，不增加wire字段。默认产品仍未协商／启用该组，未发布；测试边界及剩余Gateway/真实业务接入见PROGRESS.md和弱网交接。
+
+# 2026-11-30 显式版本化能力等待
+
+浏览器信令协议选择和能力等待对齐Global Gateway，原v2路径及schema保持不变。实验URL选项仅请求版本，三连接取用实际Native确认feature。getTransportState新增可选三角色选路供验收脚本核查；未发布，真实运行与Node/Edge仍待验收。
+
+# 2026-11-30 角色组启动期限与实际联通
+
+修复carrier-lane-session将建立期signal误用于长期会话；新模式固定分类诊断帮助定位真实入口及协议门禁。实际三PC联通已验证，原10%丢包600秒仍失败，不能宣称弱网修复完成；无部署发布，具体证据与范围见PROGRESS.md和交接。
+
+# 2026-11-30 代理数字关联与单次长测
+
+隔离browser_udp_fixture统计新增本地fixturePeer，帮助对应三个角色；不改变丢包、路由、授权或数据内容。记录一次原600秒10%检查通过，同时保留前轮失败及5次stalled卡顿限制，详细范围见PROGRESS.md和交接。
+
+# 2026-11-30 文件角色实际流量及未完门槛
+
+记录三PC文件业务检查和卡顿时序证据，无Desk插件wire／ABI变更。文件通过与新Native媒体路径候选分开记账；物理窗口及TURN资源准入仍待处理，不降低原门槛。详见PROGRESS.md和交接，未发布部署。
+# 2026-11-30 协商偏好与TURN资源绑定
+
+浏览器negotiateSession新增可选版本化header，默认无header，body／grant形状不变；Viewer从已授权协商偏好进入三角色。七仓TURN admission契约表对齐，实际Edge目标8／64MiB通过范围和缺失门槛见PROGRESS.md及交接，无插件C ABI变更或发布部署。

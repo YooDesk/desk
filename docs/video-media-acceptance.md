@@ -1,7 +1,19 @@
 # P3 当前验收记录
 
 P3 尚未完成；P4–P6 仍须按[开发计划](video-network-plan.md)继续实施。
-历史试验、失败与夹具修正见[设计记录](video-media-lane-design.md)。下面均为
+
+最新Native阶段实现按角色实际路径计量、共享限额与有界I/O、准备候选发布／退役令牌保护；库118项与严格Clippy通过，真实本机NativeRTC候选对验证直连入口，逻辑中继角色不借其免计量。该用例非产品多连接、浏览器、TURN或弱网证明；信令与实际HTTP／媒体调用尚未接入，没有新的600秒通过结论。完整原144FPS、双向64MiB／输入、撤权、资源及P1–P6门槛仍未完成。
+
+拥塞隔离现仅完成未启用的协议校验和Native角色令牌所有权／租约守卫：40共享向量、七仓资产／六SDK同步，Native106项、SDK18项及Gateway定向race／vet通过。尚未创建多个实际PeerConnection或接入每载体计量，未重跑旧长测、未产生新的弱网通过结论。原runtime062156双向丢包／五秒超时失败保留，完整原门槛继续有效。
+
+最新runtime062156仍失败：原600秒／10%目标仅到两次观测，第二次查询请求阶段5000.8ms超时，Hostfence5也5041ms超时。代理新增103个100ms桶直接记录了重传时刻989字节正向随机丢包、部分发送完成及反向65／77字节随机丢包；SCTP确认冻结并连续退避。时间／长度关联未识别加密SCTP包，不称已证明某个反向包就是SACK。资源汇总因暖机后样本不足失败，最终进程数0只证明观察到的清理。证据见udp-proxy-recovery-strict-loss10-600s-summary.json与-correlation.json；[拥塞隔离约束](video-control-congestion-isolation.md)为待实现方案，完整原门槛保留，未部署或推送。
+
+最新runtime061028严格600秒／10%复查仍失败：44次观测末次236.88秒，44次业务查询全200／同业务，最大3433.8ms。Fence35主机／Native同毫秒写出，主机5025ms超时，浏览器5877ms后才收到。新增64条SCTP尾部在开头2048条额度耗尽后实际输出，记录单个1160字节在途块、SACK不前进及400→800→1600→3200ms退避；同期128个100ms UDP时间桶覆盖故障前后约20秒，重置等待窗口内发送返回错误／取消／短写均0、最长66微秒。排除本样本中发送调用本身阻塞数秒，不证明代理转发或接收端实际到达。下一步补UDP代理的实际随机丢弃／转发证据，不提高期限。资源汇总0／最终无残留，仅为夹具清理证明。脱敏证据与边界见recent-recovery-timed-strict-loss10-600s-summary.json及交接最新节；无部署或推送。
+
+2026-11-30最新严格丢包复查runtime054549：原600秒／10%seed7823／policy1目标失败，84次观测末次449.59秒；84次业务查询全200／同业务，最大4500.4ms。Host fence65和Native读写同UTC毫秒，浏览器5784ms后收到，晚于Host5037ms超时退出；接收后解码重置和ACK入队无可见等待。迟到ACK修复分支实际触发3次、无账本拒绝，但媒体回退1次，不能算完整验收通过。SCTP诊断于故障前约60秒触及4096上限，缺少终端重传证据；后续须保留固定预算内的近期记录并核对UDP发送。资源汇总0／最终无进程残留，仅证明夹具采样清理。脱敏证据见sctp-retry-control-stage-strict-loss10-600s-summary.json，详细限制见交接最新节。无部署或推送。
+
+2026-11-30新增默认AV1/v2物理组合通过样本：runtime033821624176Z，源143.984／解码142.226FPS（原floor142），0%／5%各50次真实F4，双向64MiB完整回读且每档全部50次输入与双向传输重叠；像素颜色检查、原业务／媒体、预算和清理通过。候选ce3fe诊断DLL，参考策略0，STUN同机、每方向1MiB/s／512KiB队列，非公网或可见呈现证明。初始观察器因Edge标题后缀失败；后接补充元数据观察覆盖全部输入阶段，无与输入样本重叠的异常采样，之后有短暂最小化／中心归属改变，不能宣称全程窗口归属。原始归属门槛及像素检查保留。5%输入draw P95约1826ms／max2595ms，长尾未通过体验验收；031642的真实Host ack-sdk退出仍未定因／修复。完整报告与限制见sdk-ack-rejection-owned-physical-input-files-summary.json及交接最新记录。
+历史试验、失败与夹具修正见[设计记录](video-media-lane-design.md)。下方早期记录采用
 同机 Windows、2560×1440/144 Hz、真实授权和桌面 H.264 硬件编解码；帧率是
 浏览器解码输出，不是可见呈现或跨公网验证。
 
@@ -773,3 +785,617 @@ and release DLL rebuild all passed. Logs: v2-owned-engine-build.log,
 v2-owned-worker-tests.log and v2-owned-dll-build.log. Existing build warnings
 remain. No new real FPS or loss measurement was run; v2 stream admission is still
 not enabled at product entry points.
+
+## 2026-11-29 resumed v2 integration and actual-loss evidence
+
+Product entry points now explicitly select `media_profile=dependency2`; the host
+requires `YOODESK_MEDIA_V2=1` and `desk-engine`. v1 remains the default. The stream
+ledger sweeps only SDK-expired mappings on a new keyframe, preserving owned old
+ACKs without marking the new epoch decoded. All v2 blocking operations retain the
+exclusive subscription lease through actual completion, including cancellation
+of the WS waiter. Final SDK-feature host library suite: 152 passed, zero failed,
+7 ignored; DLL rebuild passed (`v2-loss-cancel-host-tests.log`,
+`v2-loss-host-build.log`).
+
+Actual authorized browser/Native/Host smoke passed on STUN, relay/relay TURN, and
+resumable WSS-to-STUN switching. Refresh, invalid-receipt rejection and reliable
+video fallback preserved the business session. On the resumable path, the same
+reliable video WS survived carrier switches and produced new decoder output after
+refresh. Runtime evidence is listed in `video-network-handoff.md`.
+
+The final actual-loss run is
+`gateway/scripts/desk_acceptance/runtime-20261128T234838072921Z`:
+
+| Evidence | Observed result |
+| --- | --- |
+| Encoder | Actual native NVENC production callback, manual reference experiment, requested 30 FPS, zero decoder reorder delay |
+| Carrier | Actual STUN selected pair prflx/host, real opaque UDP proxy |
+| Impairment | Configured 10% random datagram loss, seed 7823; observed 10000.8315 ms |
+| Network | 250 datagrams dropped, zero queue-overflow drops |
+| Dependency recovery | Epoch remained 4; decoder output count 20 to 152; zero decoder/fragment errors or loss-stage fallbacks |
+| Discard path | Browser generated 6 receipt messages; authenticated host ledger and strict SDK discard settled exactly 6 pictures |
+| Forgery and business continuity | Subsequent unfetched-ID receipt rejected, reliable video fallback retained the business session, authenticated session query returned 200 |
+
+`media-smoke.json` contains the result; `media-smoke-builds.json` pins binaries,
+product adapter, runner and UDP fixture sources. Optional bounded
+`media_v2_summary` proves successful SDK settlements, not merely browser receipt
+generation; rejected calls do not increase its counters. No screen pixels or
+credentials are saved by this smoke runner.
+
+This is the first actual network-loss/receipt/SDK-settlement evidence for the
+explicit manual-NVENC experiment. It is not an FPS or pixel-quality comparison,
+default-encoder acceptance, input-latency result, LTR result or public-network
+test. The actual-FPS fixture still rejects the desktop center owned by
+`Shell_SystemDialog`; that ownership requirement was not weakened. P3 shared SID
+file/video contention and the full permission/revocation matrix, P4 pixel/traffic
+comparison and LTR, P5 multi-viewer isolation and P6 codec acceptance remain open.
+
+## 2026-11-29 shared-SID file/video contention and fragment coalescing
+
+The Windows TURN probe now runs simultaneous 8 MiB upload/download inside the
+same authenticated Desk business session, with both signed directions fixed at
+1048576 B/s. Two different synthetic file contents are used; the second upload is
+also downloaded and SHA256-verified after the concurrent phase. All synthetic
+files remain in the isolated runtime directory and are cleaned through the
+production API. Session-control GETs and actual v2 decoder output continue.
+
+Fresh media original-WS bytes and the newly-created file download are counted
+together, excluding pre-window media and 40-byte fragment metadata. The finite
+window includes the existing 200ms bucket burst and 150ms observation margin,
+plus 4096 bytes. Missing timestamp prefixes conservatively undercount; bounded
+prefix reassembly handles tiny/out-of-order fragments. This is positive evidence
+for this workload, not a proof of every quota path or network environment.
+
+The baseline runtime-20261129T000248244352Z passed this concurrency check but its
+last cumulative diagnostic contained 51866 under-64-byte media fragments. The
+sender now coalesces credit within the same FIFO/direction bucket: at most 1KiB,
+scaled down to about 10ms of credit rounded up to a whole byte at low rates, and
+clamped to the remaining fragment and bucket capacity. It never pads payload or
+grants extra credit; direct/unlimited bypass and reservation cancellation/refunds
+remain covered. Final Native full suite: 123 passed, zero failed, one existing
+manual probe ignored; strict all-target Clippy and release build passed.
+
+| Final runtime | Concurrent file download + fresh media | Concurrent interval | Business GETs / observed max | Decoder outputs | Last cumulative under64 |
+| --- | --- | --- | --- | --- | --- |
+| runtime-20261129T000953281978Z | 8388608 + 685979 bytes | 8605.4ms | 70 / 57.4ms | 147 to 285 | 3 |
+| runtime-20261129T001217325785Z | 8388608 + 578663 bytes | 8534.2ms | 70 / 32.4ms | 142 to 269 | 1 |
+
+Both final runs used actual relay/relay candidates, retained the same signed SID,
+business session and active media flow, verified both file contents and cleaned
+all files. The observed totals remained below their stated rate/burst/margin
+envelopes. Subsequent invalid receipt rejection and reliable-video fallback also
+preserved the business session. No decoder/fragment errors occurred. The workload
+includes an extra file verification compared with the baseline; these finite
+observations do not establish statistically significant input-latency gains.
+
+Earlier failures remain recorded: runtime-20261128T235631738328Z failed during
+the initial file probe with insufficient error detail; runtime-20261128T235844155321Z
+fell back during refresh before file work began. That refresh timing issue still
+requires controlled reproduction; the positive runs do not explain it. Full
+permission/revocation coverage, true input latency, default 144FPS/pixel-quality
+acceptance and the remaining P4-P6 requirements remain open.
+
+## 2026-11-29 controlled late-decoder-ACK recovery
+
+The real-browser fixture held a genuine decoder ACK from epoch 4, requested one
+refresh, waited for actual decoder output in epoch 5, and then released that ACK
+on the original authenticated WS. Before the fix,
+runtime-20261129T001930528379Z fell back with `lastRejection=ack-ledger`.
+
+After successful SDK refresh, the host now retains at most 64 retired source PTS
+proofs, also populated by the existing SDK ownership sweep. An exact member can
+be consumed once as a late ACK without calling the SDK, altering decoded epoch
+or producing ACK/latency/QoS samples. Unknown/cross-stream/settled/replayed ACKs
+still fail, and new epochs still need genuine strict SDK ACKs. Discard receipt
+validation is unchanged. Successful refresh and ledger retirement share the same
+bounded blocking operation, stream lock and subscription lease.
+
+Final SDK-feature host suite: 155 passed, zero failed, 7 ignored; DLL rebuild
+passed. Real SDK Window.clear/ack regressions cover old ACKs before/after the new
+key and after the new genuine ACK, bounded history and replay, SDK statistics and
+bootstrap protection. A supplemental ownership-sweep atomicity assertion has its
+own focused test log.
+
+| Runtime | Selected carrier | Epoch | Late-ACK result |
+| --- | --- | --- | --- |
+| runtime-20261129T002538269003Z | STUN | 4 to 5 | Decoder output 18 to 35, media retained, zero fallback; SDK ACK count 34, retired ACK count 1 |
+| runtime-20261129T002708284628Z | TURN relay/relay, 1 MiB/s each way | Exactly 4 to 5 | Decoder output 21 to 37, no new gap/fallback, same business session; SDK ACK count 36, retired ACK count 1 |
+
+Both retain the existing subsequent forged discard rejection/reliable-video
+fallback check. This fixes the controlled race; historical failures without
+enough diagnostics remain unclassified. Full permission/revocation coverage,
+real input latency, default 144FPS/pixel-quality acceptance and P4-P6 remain open.
+
+Revocation evidence (2026-11-29): isolated TURN relay/relay at 1 MiB/s each
+direction passed local protocol disable (runtime-20261129T003723738826Z) and
+remote-access disable (runtime-20261129T003848171229Z). A pending 16 MiB upload
+had 262144 staged bytes; revocation closed old video channels, stopped decoding,
+rejected upload/file requests (409/403), and cleaned SDK staging before shutdown.
+Restore did not revive old credentials or invitations (401); fresh login and
+capabilities returned 200. Those runs do not check fresh decoder output.
+
+runtime-20261129T004531131913Z additionally proves real fresh-context video
+output after remote-access restore (2 decoded frames, zero decode/chunk errors),
+while old authorization remains 401 and old video remains closed. The route
+Peer/capability channel can remain open under its independent transport grant;
+the original failed whole-Peer-close assertion is retained in
+runtime-20261129T003430973970Z and is not evidence of authorization resurrection.
+These two local toggles do not complete the permission/revocation matrix.
+
+Protocol-disable restoration also passed with fresh real decoder output in
+runtime-20261129T004901725044Z: 2 fresh decoded frames, zero decode/chunk errors,
+old authorization 401 both after restore and after fresh login, old invitation
+401, upload/file 409/403, staging cleaned. Old decoder output drained from 23
+to 24 then stopped; the check permits already submitted decoder work to drain.
+The tightened probe requires HTTP 401/403 rather than accepting Peer closure as
+proof of authorization denial. Runner exited zero.
+
+Logout passed in runtime-20261129T005059021623Z using the production request
+wrapper, without UI-side proactive disconnection. At 262144 staged upload bytes,
+logout closed old video/WS, stopped decoder output at 24, interrupted upload
+(observed 502), rejected subsequent file access with 401, and cleaned staging.
+Old authorization remained 401 after fresh login; old video stayed closed.
+Independent unused invitation remained valid (200), fresh capabilities were 200,
+and a fresh video context decoded 4 frames without decode/chunk errors. Runner
+exited zero; two shared-IO helper regressions passed. This proves basic logout
+cleanup, not uninterrupted operation of a second already-authenticated viewer.
+The interrupted-upload 502 is recorded, not claimed as ideal user-facing error
+semantics. Password change, lease expiry and the full isolation matrix remain.
+
+Two-browser logout isolation passed in runtime-20261129T005248215935Z. An
+independently authenticated second video viewer was established before logout.
+After the first viewer's upload was interrupted (409), its video stopped at 43,
+file access returned 401, and staging was cleaned, the second viewer advanced
+from a new post-cleanup baseline of 53 to 54 decoded frames, retained media with
+zero fallback/decode/chunk errors, and returned capabilities 200. The original
+viewer remained unauthorized after fresh login; fresh video decoded 3 frames.
+Actual TURN relay/relay at 1 MiB/s each way; runner exited zero and probe hash
+matches final source. This supersedes the earlier missing basic second-viewer
+isolation evidence, but does not measure zero-stall behavior or multi-viewer QoS.
+
+Password rotation passed in runtime-20261129T005459306790Z (TURN, 1 MiB/s each
+way). With 262144 staged bytes in a pending upload, rotation closed old video,
+stopped decoder output at 23, interrupted upload (409), rejected file access
+(401), and cleaned staging. While rotated, the old password returned 401 and
+the new password 200. After restoring the original fixture password, old access
+and old unused invitation remained 401; fresh invitation/capabilities were 200,
+fresh video decoded 1 frame without decode/chunk errors, and old video stayed
+closed. Runner exited zero; syntax and two shared-IO helper checks passed.
+Credentials stay out of reports; only the isolated runtime key was changed and
+restored. Lease expiry and full cross-session/malicious-binding coverage remain.
+
+Invitation-bound access expiry passed in runtime-20261129T005707633725Z. The
+initial invitation lasts 20 seconds; ordinary client renewal remains enabled,
+with no client disconnection, clock change or explicit revocation. A 64 MiB
+upload had 262144 staged bytes while still pending, with 16863 ms lease left.
+Under actual TURN relay/relay at 1 MiB/s each way, video channels/WS closed
+at an observed +59 ms relative to invitation expiry (browser polling, not a
+precise server latency measurement). Decoder output reached 305 then stopped;
+upload returned 409, file access and old authorization returned 403, staging
+was cleaned. An independent still-valid invitation remained usable, new login
+and capabilities were 200, fresh video decoded 2 frames without errors, and old
+video stayed closed. Runner exited zero; syntax and two helper checks passed.
+This proves invitation-bound absolute expiry, not idle TTL, long-term-password
+TTL or Native route-grant expiry. Full cross-session/malicious-binding coverage
+and the remaining performance/quality/P4-P6 goals remain open.
+
+Multi-viewer isolation is now contradicted by a real controlled test:
+runtime-20261129T010008613861Z, actual STUN, default encoder, requested 30 FPS.
+Two normal independently authorized viewers each decoded about 16.767 FPS;
+delaying only the second viewer's genuine decoder ACKs by 1000 ms reduced both
+to 11.484 FPS over 12 seconds. Fast-viewer throughput ratio was 0.68494, below
+the diagnostic 0.85 gate. No decode/chunk errors or fallback occurred during
+that phase. ACKs were delayed 138 times, with 128 released and 10 pending.
+This is decoder-only evidence, not visible quality or normal 144FPS acceptance.
+
+The bridge shares a video service per display and reports each connection's
+delay into global VIDEO_QOS; upstream adjust_fps takes the minimum user FPS.
+Shared frame waiting and encoder resources also need attribution. Replacing
+minimum with maximum alone would not provide safe dependency-aware isolation.
+P5 remains unimplemented/unaccepted; earlier logout isolation is authorization
+evidence and cannot prove QoS isolation.
+
+Repeated runs remain failures: runtime-20261129T010152179056Z measured fast
+throughput ratio 0.72323 and failed in recovery; its delay-off fixture could
+reorder ACKs, so recovery is not a product conclusion. The revised deadline
+fixture in runtime-20261129T010319175200Z measured ratio 0.82340 and still failed
+with host ack-ledger; that recovery remains unclassified. Final FIFO drain has
+two passing hook regressions (no overtaking or duplicate release), but the real
+run runtime-20261129T010459827865Z failed before the normal baseline, on second
+viewer admission, with host ack-sdk (26 required admissions, 25 SDK ACKs).
+No slow ACKs had been applied then. Shared-chain admission/ACK correctness must
+be investigated before claiming recovery or P5 isolation. All runners exited;
+no deployment or production changes were made.
+
+SDK external-refresh ACK protection was subsequently implemented with a new
+internal versioned `yd_engine_video_ack_v2` symbol: 0 means genuine decode,
+1 consumes one reset-retired fetched proof, negative rejects. The SDK retains
+at most 64 exact proofs under its cache lock; retired ACKs do not update QoS,
+decode metrics or new-window credits. Host WS membership remains mandatory,
+and the typed outcome cannot bootstrap a decoded epoch. Legacy ACK/strict
+semantics remain unchanged; the worker RPC carries a strict boolean outcome.
+SDK build, DLL build, 157 host tests (7 ignored), 152 no-SDK host tests, 15 window
+tests and one real SDK bridge ACK/discard regression passed. An additional
+ledger epoch assertion passed its focused test after the full run.
+
+runtime-20261129T011111688421Z completed multi-viewer admission, slow ACK,
+FIFO recovery and exit without ACK rejection/fallback/decode/chunk errors,
+retaining both business sessions. It still FAILED isolation: fast throughput
+15.960 to 10.822 FPS (ratio 0.67804); recovery 14.233 FPS. Both host summaries
+had zero retired ACKs, so this run does not directly exercise the new SDK branch
+or prove every historical ACK failure fixed. The atomic SDK regression is the
+direct evidence for that branch. Shared QoS isolation still needs implementation.
+
+TURN relay/relay at 1 MiB/s late-ACK regression also passed with the new DLL in
+runtime-20261129T011240440909Z: epoch 4 to 5, one old ACK consumed, decoded 23
+to 38, zero gap/fallback/errors, same business session; host retiredAcks=1 and
+lastRejection=null. Subsequent forged discard still caused expected reliable
+fallback while retaining business. This checks existing host retirement, not
+controlled external SDK reset. All runners exited; no deployment or push.
+
+Scope update from the user: independent video/encoding is explicitly unwanted;
+when a slow viewer appears, all viewers should gradually reduce quality/FPS
+together and recover together. This supersedes the original P5 isolation gate.
+The 0.85 fast-viewer ratio remains a historical diagnostic, not a current failure
+criterion. ACK rejection, decoder errors and broken recovery still require fixes.
+The briefly tested Windows independent-encoding prototype
+(runtime-20261129T012130575382Z) has been removed, including its environment
+switch, scoped SDK adapter and two-instance limit. Historical artifacts remain;
+they are not the current implementation. Shared-video external-reset ACK
+protection is retained. No prototype deployment or push occurred.
+
+Shared adaptation passed its revised basic TURN diagnostic in
+runtime-20261129T012641549885Z, using the restored shared DLL, actual relay/relay,
+1 MiB/s each way, default encoder, requested 30 FPS. With one viewer's genuine
+decoder ACKs delayed 1000 ms, both viewers went from 16.821 to 12.078 decoded
+FPS together. During 12-second recovery both averaged 15.973 FPS; the latter
+half reached 16.929 FPS (1.00645 times baseline). All 60 business GETs returned
+200 with matching sessions; phase maxima were 2.3/13.2/5.1 ms. Both retained V2
+and business identity with zero fallback/decode/chunk errors. Remaining viewer
+continued after the slow viewer exited. Subsequent forged discard rejection and
+reliable fallback retained business. Runner exited zero.
+
+Native metrics show shared FPS target 30 to 15 to 10 and back to 30; encoder
+target declined 4734/4249/2640/1320/660 kbps, then rose to 759/872 kbps. This
+short recovery proves the start of bitrate recovery, not full restoration.
+Targets are not measured delivery bandwidth or visible quality. Full bitrate
+recovery, actual input tail latency, file concurrency, switching/resource gates,
+default 144FPS/pixel quality and remaining P4/P6 work remain open. Business GET
+success alone is not input/file acceptance. No deployment or push.
+
+Extended shared recovery: runtime-20261129T012948153379Z passed basic checks
+over a 60-second recovery, but native target tail reached only 4003 kbps versus
+4734 kbps baseline. It is retained as incomplete bitrate restoration evidence.
+The 90-second run runtime-20261129T013211271936Z (actual TURN relay/relay,
+1 MiB/s each way, default encoder, requested 30 FPS) passed: both normal viewers
+decoded 16.800 FPS, both slowed to 9.400 FPS, and both averaged 16.954 FPS in
+recovery, with the latter half at 16.988 FPS. All 214 business GETs returned 200
+with matching sessions, maximum observed 33.4 ms; no video fallback or decoder/
+chunk errors. Remaining viewer continued after the slow viewer exited; subsequent
+invalid-receipt reliable fallback retained business. Runner exited zero.
+
+Native targets first returned to 4734 kbps baseline 82564 ms after recovery
+started; the last two seconds' minimum target across both viewers was also
+4734 kbps. The original SDK three-second adjustment interval and conditional
+150 kbps growth cap remain unchanged. Roughly 83 seconds is a target-bitrate
+recovery observation, not decoder recovery or presentation latency. New
+shared-recovery-targets.json correlates exact UTC phase bounds with both native
+viewers, records first restoration separately from tail restoration, and hashes
+source inputs/tool. Two summary regressions and two ACK FIFO hook tests passed.
+This proves the bounded same-machine slow-ACK scenario, not visible quality,
+default 144FPS, real input tails, full file/switch/resource coverage or P4/P6.
+All runners exited; no deployment or push.
+
+Common recovery scheduling now covers client refresh and host broadcast lag in
+both stream versions. Previously only client refresh used the 250 ms coalescing
+window; host lag bypassed it and could repeatedly refresh the shared chain.
+One pending retry is retained, startup V2 refresh counts toward the window, and
+video forwarding is fenced while recovery is pending. ACK/control handling and
+existing SDK/ledger/lease atomicity remain intact. No OS branches or new runtime
+switches were added; C ABI is unchanged. Host suite: 159 passed, 7 ignored;
+release DLL build passed. Two deterministic scheduler regressions passed.
+
+runtime-20261129T014051423531Z is retained as a failed fixture assertion: four
+requests need not yield two delivered epochs, because pending recovery may
+fence an intermediate key. Decoder output continued without errors/fallback.
+The corrected bound is one to two delivered epochs with continuing decode;
+scheduler unit regressions directly check dispatch counts. Final real TURN
+relay/relay, 1 MiB/s, default-encoder run runtime-20261129T014240490241Z passed:
+burst epoch 4 to 5, decoded 22 to 34; genuine late ACK epoch 5 to 6, decoded 37
+to 52, retiredAcks=1, lastRejection=null. No gap/fallback/decode/chunk errors;
+subsequent forged-discard reliable fallback retained business, query 200. Runner
+exited zero. This is V2 real control/recovery evidence, not injected host queue
+overload, V1 end-to-end, four-platform execution, 144FPS or visible quality.
+
+The same smoke runner now accepts `--media-wire-version 1|2`; version 1 omits
+media_profile from the product URL and tests its real default. Version 2 retains
+the existing explicit dependency2 selection. Negotiation, decoder startup,
+refresh/burst, invalid control rejection, reliable fallback and business checks
+are shared; V2-only probes reject V1 selection. Manifest records the wire version.
+No product defaults, platform branches or transport schemas changed.
+
+Default V1 TURN relay/relay at 1 MiB/s passed in
+runtime-20261129T014512142586Z with host V2 disabled: actual v1 WS/channels,
+normal TTL 200 ms, three refreshes, burst epoch 4 to 5 and decoded 17 to 29,
+zero errors/gaps/unexpected fallback. Unsupported media_drop was rejected;
+reliable video resumed to 31 decoded, same business and query 200.
+V2 resume passed through the same runner in runtime-20261129T014618918539Z:
+burst decoded 16 to 27, then invalid-receipt reliable fallback and WSS to STUN
+switches retained the video WS/business and produced new decode (28/29/33).
+Both runners exited zero; Python/Node syntax checks passed. This fills basic
+V1 end-to-end recovery evidence, not real queue overload or remaining full
+performance, quality, input, resource and codec acceptance.
+
+The prior desktop obstruction is now cleared. The unchanged ownership gate
+passed (fixture foreground/visible, center ownedByFixture=true, Chrome widget,
+not an RDP session) in runtime-20261129T014936946699Z. No external window was
+closed or gate weakened. Current common-recovery DLL, default encoder, explicit
+dependency2, real STUN with calibrated UDP fixture: 30 seconds normal animated
+source 143.999 FPS, decoder 144.033 FPS, above the 142 FPS floor, zero errors.
+This is normal-path decoder throughput, not physical presentation or loss FPS.
+
+Two solid-color checks matched the source canvas, actual desktop sample and
+received canvas (about one RGB level error). Static text-lines-colors-v1 crop,
+2160x1040: MSE 72.8064, MAE 2.6066, PSNR 29.5091 dB, exact=false. It is neither
+lossless correctness nor all-content/perceptual-quality acceptance.
+
+Real trusted viewer F4 to native fixture event to observed decoded marker passed
+10 samples per phase, with ownership checked before each key. At zero loss,
+application median/P95/max were 5/12/12 ms; decoded-marker 52.9/66.9/66.9 ms.
+At configured 5% UDP loss (seed17), 49/1058 datagrams were actually dropped
+(4.6314%): application 13.5/109/109 ms; marker 72.35/305.6/305.6 ms. Both retained
+media/business with zero gaps/fallback/decode/chunk errors. Ten samples make P95
+equal the maximum; this proves delivery/marker correctness, not improved or
+stable input-tail statistics. The 305.6 ms tail remains to investigate.
+Runner exited zero; default encoder was used without native NVENC experiment.
+Source/binary hashes and synthetic fixture images remain in the ignored runtime.
+No concurrent builds/tests during measurement; no deployment or push.
+
+The common input path now omits a redundant access-session GET before each
+normal input batch. It keeps CSRF/access-instance validation on the POST, one
+same-request-ID retry only after explicit pre-execution CSRF rejection, and no
+replay for network/unknown outcomes or permission/instance rejection. Other
+writes retain preflight; ordering/cancellation/queue bounds remain. Seven new
+request regressions passed; full Desk frontend suite: 104 passed, 1 skipped.
+No platform branches, runtime switches, Rust/C ABI changes or unreliable input.
+
+Paired current-DLL measurements (same binaries/runner/probe hashes, only deskApp
+changed) used 50 trusted keys per phase, default encoder, dependency2, STUN,
+30 seconds normal 144FPS and the same quality fixture. Baseline
+runtime-20261129T015610178090Z decoded 144.011 FPS; optimized
+runtime-20261129T015814971142Z decoded 144.008 FPS. At configured 5% UDP loss,
+application median/P95/max changed 27/217/297 to 2/68/229 ms; decoded-marker
+94.6/357.6/510 to 67.7/442.4/605.9 ms. Actual loss was 5.2632% versus 5.2349%.
+At zero loss application P95 changed 20 to 4 ms; marker P95 87.5 to 84.6 ms,
+but marker maximum 110 to 117.2 ms. Both retained media/business without errors.
+Access-session GET counts fell 115 to 15 (zero loss) and 123 to 23 (loss);
+input POST counts stayed 100/99 respectively. GET totals include background
+non-input writes; POST counts are batches, not key counts.
+
+This single pair supports less input HTTP overhead and faster application
+delivery; it does NOT show overall tail improvement. Loss-phase marker P95/max
+were worse and need downstream capture/transport/decode attribution. Comparison
+JSON and the exact old-page snapshot remain in ignored artifacts. Both runners
+exited zero; no concurrent measurement-time builds/tests, deployment or push.
+
+Input attribution now separates first matching frame draw submission from later
+test observation. The first instrumented run (runtime-20261129T020606151510Z)
+still read the product canvas and observed software-path drawing costs. The
+fixture now measures input before any main-canvas pixel/quality readback and
+samples the same VideoFrame on a private 1x1 canvas. This is a fixture correction,
+not a product rendering optimization; old/new timing is not a causal performance
+comparison. No physical presentation claim is made.
+
+runtime-20261129T020931245498Z passed at normal 143.999 decoded FPS. At 5% loss,
+matching draw P95/max were 655.8/1503.2 ms, while decoder-output P95 was 12.9 ms,
+main draw P95 0.4 ms and private sample P95 4 ms. The largest event spent only
+6.2 ms in decode and 0.2 ms drawing; the tail remains real, before decode.
+
+New bounded input_frame_timing observer reuses the current V2 wire codec and
+product protobuf reader, correlating existing host-created time to receiver
+dependency delivery. It stores at most 64 timestamp records, no video or logged
+PTS, and changes no forwarding/ACK behavior. V1 keeps generic draw timing when
+host metadata is unavailable. Source/codec hashes are included in the manifest.
+runtime-20261129T021347396778Z passed at normal 143.993 FPS, default encoder,
+dependency2, STUN, 50 keys/phase, actual 5.0737% loss. At configured 5% loss:
+application P95 118 ms; matching draw P95 763 ms; application-to-host-envelope
+P95 346 ms; envelope-to-dependency-delivery P95 466 ms; delivery-to-draw P95
+14.3 ms. The longest 954.6 ms event had application 118 ms, pre-envelope 367 ms,
+envelope-to-delivery 466 ms, and post-delivery 2.9 ms. These are paired event
+components, not a sum of unrelated percentiles.
+
+Pre-envelope includes capture/encoding/upstream backpressure; post-envelope
+includes bridge/transport/reassembly/dependency waiting, not pure network RTT.
+No timing parse errors, fallback or decode/chunk errors; one media gap recovered.
+The historical Assembly-named fields refer to dependency delivery; current code
+renames them Delivery without algorithm changes (syntax checked, no additional
+identical hardware run). This narrows investigation to shared upstream pressure
+and recovery waiting; required frames currently wait at least 800 ms. Startup key
+protection, reliable input and shared QoS must remain. All three runners exited;
+no product changes, special platform paths, deployment or push in this step.
+
+Steady recovery candidate now distinguishes genuine decoded output from startup:
+current-epoch actual rendering enables the existing waitMs deadline (default
+300 ms); startup/reset/key protection remains at least 800 ms. New epochs clear
+readiness; stale epochs and the gap-release timer cannot mark decoding complete.
+Required frames request recovery, never discard credit. Six SDK copies use the
+same policy, no OS branch/runtime switch or wire change. Five regressions per
+copy; full browser suites total 630 passed, 3 skipped. Adapter rebuild and
+viewerlaunch/edgefront Go checks passed; viewerui has no tests. Candidate binary
+is v2-steady-deadline-gateway.exe, separate from the retained baseline.
+
+Current runner hashes the actual served adapter; working-tree adapter source
+hash is no longer implied to represent an overridden prebuilt binary. Baseline
+runtime-20261129T022439897875Z passed, 143.986 normal FPS and loss-phase matching
+draw P95/max 741/1328.6 ms. Candidate runtime-20261129T022656030187Z failed the
+unchanged ownership gate BEFORE connecting (Shell_SystemDialog, not owned).
+No input or candidate performance result was obtained. User was asked once to
+clear the reappearing dialog; do not dismiss external UI or weaken the gate.
+
+Candidate TURN smoke runtime-20261129T022919802567Z passed without desktop input:
+steadyRecoveryReady=true after genuine decode, refresh burst decoded 19 to 34,
+late-ACK recovery decoded 36 to 54, retiredAcks=2, lastRejection=null, no errors/
+unexpected fallback; forged-discard reliable fallback retained business/query200.
+This proves callback wiring/basic compatibility, NOT faster lossy recovery.
+Same-condition performance comparison is still required before accepting the
+candidate as an improvement. All runners exited; no deployment or push.
+
+Default/general encoder loss smoke is now separate from the historical strict
+manual non-reference discard proof. Default loss recovery permits zero
+disposable frames/receipts; if manual is explicitly selected its original output,
+nonzero classification/receipt and SDK-settlement requirements remain. This
+does not advance or weaken the archived encoder-specific experiment.
+
+runtime-20261129T023239552068Z passed on candidate Gateway/current DLL/default
+encoder/V2, actual STUN prflx/host. Configured 10% random UDP loss for 10001.4 ms,
+268 datagrams actually dropped, no queue drops. Decode advanced 36 to 193 DURING
+loss, epoch stayed 5, no gap/fallback/decode/chunk errors, same business/query200.
+Host required195/disposable0, decodedAcks193/discarded0, lastRejection=null.
+It proves general lossy-path operation, not selective discard or shorter-wait
+performance improvement. Subsequent forged receipt caused expected reliable
+fallback retaining business. Runner exited zero.
+
+Real V2 invalid nonce/peer/flow/replay binding probes also passed, respectively:
+runtime-20261129T023533918266Z, runtime-20261129T023644451554Z,
+runtime-20261129T023719944162Z, runtime-20261129T023755252359Z. Each retained
+business/query200, fell back exactly once to reliable video and decoded further
+(31/29/28/27), without decode/chunk errors. Current path remained STUN with
+unchanged observed browser/Native UDP proxy endpoint tuples. Binding contents
+were not logged. These single-flow refusals do not complete cross-session,
+Origin, lease or carrier-identity coverage. Script syntax passed; only acceptance
+tooling changed. All runners exited, no deployment/push; desktop-blocked input
+performance comparison remains outstanding.
+
+Cross-session checks passed in runtime-20261129T024215842988Z using two browser
+contexts/invitations/business sessions: each own GET200, foreign GET404, own
+empty input400 (not CSRF), foreign empty input404. No actual keys were sent.
+Shared slowdown/recovery and exit retained media/business without decode errors.
+
+Common WS authorization had read only the first Sec-WebSocket-Protocol field.
+It now checks all fields before selecting/consuming a ticket, rejecting duplicate,
+empty, oversized or invalid-valued candidates without cookie fallback. Events/
+stream and wire versions share the parser; no OS path, schema or C ABI change.
+Two new regressions passed; full host 161 passed, 7 ignored, DLL build passed.
+
+First runtime-20261129T025012365063Z failed a wrong fixture assumption that
+remote cookie-only WS must open; valid ticket WS did open. Cookie-only availability
+is now observed rather than assumed. Real old-DLL baseline
+runtime-20261129T025231131939Z opened an ordinary valid ticket but rejected the
+same valid-ticket form in the second HTTP field. Fixed
+runtime-20261129T025401833403Z passed; manifest comparison found only desk DLL
+hash changed. Both viewers could open ordinary/later-field tickets with fixed
+business protocol, while consumed/replayed, wrong-channel, bad and later-field
+bad/replayed tickets closed without opening or timeout. Foreign resources/empty
+input/ticket minting returned404 with valid own calibration. Shared video and
+business recovered, no decode errors, query200, runner exit0. Ticket values stay
+in browser memory; negotiated-protocol reports are sanitized.
+
+This proves multi-field parsing interoperability and refusals, not a demonstrated
+remote privilege leak: remote cookie-only WS was unavailable, so valid-cookie
+fallback exploitation was not exercised. Final protocol-output sanitization only
+changed reporting (syntax checked). All runners exited; no deployment/push.
+Origin/full permissions, blocked physical-input comparison and remaining recovery/
+codec requirements remain open.
+
+Origin normalization now requires exactly one HTTP Origin value for both Desk
+WS endpoints. Duplicate (including equal), missing or malformed headers cannot
+pass the existing exact-origin check. One new regression covers these forms;
+full host162 passed, 7 ignored, DLL build passed. No ABI/platform path changes.
+
+Remote raw-Origin probes runtime-20261129T030031212726Z and
+runtime-20261129T030153211450Z failed an incorrect fixture assumption: verified
+Connector middleware intentionally maps raw authorization/CSRF/Origin to its
+trusted context. That is not a demonstrated privilege leak or failed Desk fix.
+These probes were removed, their artifacts retained, mapping unchanged.
+
+New isolated direct-LAN HTTPS probe uses the runtime CA with TLS verification,
+an in-memory fixture password/Cookie and read-only session, no keys or desktop
+gate bypass. Old-DLL baseline runtime-20261129T031008578241Z accepted duplicate
+Origin (101) and consumed its ticket; fixed runtime-20261129T031207340375Z
+rejected wrong/duplicate/missing Origin403 before ticket consumption, and each
+same ticket then opened normally101. Only desk DLL hash changed. Correct Cookie
+WS remained101; bad tickets in first/later protocol fields returned401 despite
+valid Cookie. The read-only session was deleted204 and the HTTPS agent closed.
+All mutated requests stayed at the runtime Native endpoint; the invalid domain
+was only a header value. No credentials/tickets or unexpected protocols logged.
+Subsequent two-viewer isolation/shared slowdown/recovery passed, query200;
+runner exited0. This proves direct Origin handling, not full remote-origin or
+cross-site exploit coverage. Syntax checked; all runners exited, no deployment/
+push. Desktop-blocked long-tail comparison and remaining scope stay open.
+
+## 恢复后的 AV1 弱网稳定性验收（2026-11-29）
+
+本轮 DLL SHA256 为 b757b97fec11465dad5ce79979dd83016634a25d04b7be40523c9bea679e5577。
+以下均为同机 headless 真实授权、采集、AV1 编解码和业务连续性检查，30 FPS
+请求、双向各 1048576 B/s 预算；不证明可见呈现、144 FPS 或物理输入延迟。
+运行详情、准备失败和未完成矩阵见 [交接记录](video-network-handoff.md) 末尾。
+
+| 场景 | runtime 后缀 | 结果 |
+| --- | --- | --- |
+| TURN 双观众慢 ACK、恢复、退出重入 | 20261129T082813333162Z | 整轮通过；双方恢复后半段为自身基线的 1.02491 倍，原 85% 门槛不变；14 次直接关键帧、0 次硬刷新 |
+| UDP 黑洞中双向文件并发 | 20261129T083000196125Z | 整轮通过；约 3401.8ms 自动回 WSS；两个 8 MiB 文件校验正确，65 次查询成功，业务与可靠视频保留 |
+| 10% 随机丢包短轮 | 20261129T083115994775Z | 整轮通过；约 10.5 秒丢弃 212 个数据报；解码 30→195→242，66 次查询成功，无回退 |
+| 10% 随机丢包持续两分钟 | 20261129T083342757469Z | 整轮通过；约 120.15 秒丢弃 2039 个数据报；解码 28→1793→1844，118 次查询成功，无回退 |
+| 50% 随机丢包与自动可靠回退 | 20261129T083642854131Z | 整轮通过；约 3233.2ms 因 ack-stalled 回 WSS，仅一次回退；解码 30→129→175，77 次查询成功 |
+| TURN 双观众重复验收 | 20261129T083753978264Z | 整轮通过；双方恢复后半段为自身基线的 0.994765 倍；退出重入正常，15 次直接关键帧、0 次硬刷新 |
+
+以上成功轮均 runner exit 0、同业务、无解码/分片错误。50% 丢包轮后半段使用
+WSS，不能声称 UDP 始终保持性能。两分钟结果不是长期稳定性或内存/线程回收证明。
+新夹具仅扩展 resume 随机丢包的观察时长、记录有界采样并相应延长运行超时；
+未改产品协议或 DLL。JS/Python 语法、四项参数拒绝和两分钟真实运行均已验证。
+
+### 文件传输中缩减解码能力
+
+runtime-20261129T084726960826Z 在双向各1MiB/s的TURN稳态预算下通过整轮，
+runner exit0。先真实AV1出画，在两个8MiB文件任务都进行中时注入两次异步错误，
+一次能力缩减后约1287ms恢复H264；恢复时上传和下载仍pending，原业务及媒体保留。
+两个文件最终校验正确，76次业务查询成功，最大33.7ms。计量9688234字节，
+低于原预算上界10163645；后续刷新及可靠回退仍H264、同业务，错误仍恰好为
+注入的2次、分片错误0。此轮覆盖缩减能力与文件并发，不证明任意驱动故障。
+
+十分钟首轮runtime-20261129T084038405896Z未通过：邀请固定300秒而观察请求
+600秒，约五分钟后业务状态改变。保留失败，不以其部分出画/资源数据充作成功。
+夹具现为长轮显式签发“观察秒数+180秒余量”的邀请，运行中不续期或更换业务；
+原20秒到期撤销测试保持原样。
+
+修正后runtime-20261129T084848929124Z整轮通过、runner exit0：实际10%丢包观察
+602465.4ms，丢弃8209个数据报，解码31→8822→8867，128次业务查询成功，
+最大3042.8ms，同业务、无解码/分片错误。约547419.8ms因ack-stalled自动回WSS，
+仅一次回退；该结果证明长轮业务连续与回退，不是十分钟UDP始终正常。
+独立资源采样43次，runner结束后观察过的子进程残留0；预热后私有内存范围
+988262400–1046167552字节，未以此判定业务级无泄漏。完整汇总及后续容量/重入
+场景见交接末尾。
+
+容量与五次重入runtime-20261129T090853797988Z整轮通过、runner exit0：max_sessions=2，
+第三个只读业务返回429/capacity_exceeded，原两位观众GET仍200；恢复后半段为
+各自基线1.012324倍。五次新邀请/新业务均真实出画且无解码错误，原观众每轮
+继续出画，证明会话槽位可重复复用。新增夹具的Response.ok属性调用错误及
+首图/排队启动关键帧与显式刷新的时序混合均已修正，失败轮保留在交接记录；
+原85%恢复门槛、单次显式刷新epoch加1及权限检查均未放宽。
+完整业务级内存/线程回收、切屏和物理输入矩阵仍未完成。
+
+## AV1 色彩修复与真实输入测量（2026-11-29）
+
+新DLL SHA256 ddf8d27bb8c3a7441c2b21a20b35a5077e1d7ea8b5d35bc86334604b94aa69d7。
+旧版本AV1在第7次合成绿色标记上超时：可信按键已到应用，但期望RGB[32,224,32]、
+解码[17,194,26]。现AOM显式信令8位SDR输入的BT601有限范围及sRGB色彩属性，
+浏览器按序列头配置WebCodecs；27种合成色块最大误差31→3，±20阈值不变。
+原生3项回归、完整前端150通过/1跳过、主机174通过/8 ignored、SDK/DLL构建通过。
+
+桌面归属实际通过、源动画约144FPS；正常及真实5%UDP丢包各50次F4样本：
+
+| 格式/页面 | 正常解码FPS | 正常到应用/到解码标记P95(ms) | 5%丢包到应用/到解码标记P95(ms) | 5%到解码标记最大值(ms) | 整轮 |
+| --- | --- | --- | --- | --- | --- |
+| 正式AV1偏好 | 62.141 | 3 / 71.4 | 15 / 235.6 | 1340.3 | 未达144FPS目标，失败 |
+| H264偏好对照 | 144.101 | 3 / 53.9 | 71 / 673.5 | 1064.3 | 通过 |
+
+runtime分别为20261129T093350695756Z、20261129T093557192329Z；除deskApp中真实
+能力探测的偏好顺序外，其余所有记录摘要一致，未删减AV1/HEVC能力或修改产品默认。
+两轮输入阶段均原业务、媒体保留，零解码/分片错误、零gap/回退。该单轮比较不是
+等画质或统计显著性能结论；F4浏览器事件→原生注入→应用事件→解码标记的观察也
+不是USB物理按键起点或屏幕实际呈现延迟。弱网长尾及正式AV1的144FPS均未解决。
+
+新DLL正式资产默认V1兼容runtime-20261129T093918488804Z通过；正式AV1资产的
+黑洞/文件runtime-20261129T094035907173Z也整轮通过，约3408.2ms自动回WSS，
+两个8MiB文件校验正确、66次查询成功、原业务和可靠视频保留。两轮runner exit0，
+不把旧DLL的十分钟/多观众结论自动移用于新版本。完整记录和失败轮见交接文档末尾。

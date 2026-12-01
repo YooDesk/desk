@@ -249,7 +249,8 @@ def patch(tree: Path) -> None:
                 let drain_texture = false;
                 let interval = if drain_texture { requested_spf }
                 else if matches!(self.codec_format, CodecFormat::VP8 | CodecFormat::VP9)''')
-        text = once(text, '                if sps.has_subscribes() {', '                if sps.has_subscribes() && !self.warming_up {')
+        if 'Shared subscriber admission happens in the capture loop.' not in text:
+            text = once(text, '                if sps.has_subscribes() {', '                if sps.has_subscribes() && !self.warming_up {')
         text = once(text, '                Ok(vf) if vf.union.is_none() => {\n                    self.repeat_no_outputs += 1;', '''                Ok(vf) if vf.union.is_none() => {
                     self.repeat_no_outputs += 1;
                     if self.warming_up && self.repeat_no_outputs >= 3 {

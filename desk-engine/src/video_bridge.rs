@@ -8,14 +8,17 @@ use std::{
     sync::{Arc, Condvar, Mutex, OnceLock},
     time::{Duration, Instant},
 };
-type Packet = (Vec<u8>, bool, i64);
+type Packet = (Vec<u8>, bool, i64, crate::video_codec_tag::VideoCodec, Option<crate::video_reference_map::MappedReference>);
 struct Cache {
+    decoding: crate::video_negotiation::Decoding,
+    codec: Option<crate::video_codec_tag::VideoCodec>,
     display: i32,
     frames: VecDeque<Packet>,
     cursors: VecDeque<Vec<u8>>,
     last_key: Option<Packet>,
     last_cursor: Option<Vec<u8>>,
     pending: crate::video_window::Window,
+    references: crate::video_reference_map::ReferenceMap,
     feedback: crate::video_feedback::Feedback,
     metrics: crate::video_metrics::Metrics,
     epoch: Instant,
@@ -25,7 +28,59 @@ struct Cache {
     closed: bool,
 }
 type Shared = Arc<(Mutex<Cache>, Condvar)>;
+impl Cache {
+    fn invalidate_video(&mut self) {
+        self.frames.clear();self.last_key=None;self.pending.clear();self.waiting_key=true;
+        self.references.reset();
+    }
+    fn push_picture(&mut self, message: &Arc<base::message_proto::Message>,
+        picture: (Vec<u8>, bool, i64, crate::video_codec_tag::VideoCodec), pts: i64)
+    {
+        let (bytes,key,source_pts,codec)=picture;
+        let source_reference=librustdesk::video_service::yoodesk_video_reference_metadata(message,source_pts);
+        let reference=self.references.map(source_pts,pts,key,source_reference);
+        self.last_pts=pts;
+        if key {
+            self.waiting_key=false;
+            self.last_key=Some((bytes.clone(),key,pts,codec,reference));
+        }
+        self.frames.push_back((bytes,key,pts,codec,reference));
+    }
+    fn accept_video(&mut self, codec: crate::video_codec_tag::VideoCodec, source_at: Instant) -> bool {
+        source_at >= self.refresh_at && self.accept_codec(codec)
+    }
+    fn accept_codec(&mut self, codec: crate::video_codec_tag::VideoCodec) -> bool {
+        if !self.decoding.allows(codec) { return false; }
+        if self.codec.is_some_and(|previous|previous!=codec) {
+            self.invalidate_video();
+        }
+        self.codec=Some(codec);true
+    }
+}
+
+pub fn update_codecs(conn: i32, decoding: crate::video_negotiation::Decoding) -> i32 {
+    let _lifecycle=LIFECYCLE.lock().unwrap();
+    let state=driver().lock().unwrap();
+    let Some(shared)=state.connections.get(&conn).cloned() else {return YD_ERR_STATE;};
+    {
+        let cache=shared.0.lock().unwrap();
+        if cache.closed { return YD_ERR_STATE; }
+    }
+    let viewers:Vec<_>=state.connections.iter().map(|(id,cache)|if *id==conn {decoding} else {cache.0.lock().unwrap().decoding}).collect();
+    let Some((common,chosen))=crate::video_negotiation::select(&viewers,crate::video_negotiation::available()) else {return YD_ERR_STATE;};
+    let mut refresh=crate::video_negotiation::current()!=Some(chosen);
+    {
+        let mut cache=shared.0.lock().unwrap();
+        refresh |= cache.codec.is_some_and(|codec|!decoding.allows(codec)) || cache.frames.iter().any(|p|!decoding.allows(p.3));
+        if cache.decoding==decoding && !refresh { return YD_OK; }
+        cache.decoding=decoding;
+    }
+    crate::video_negotiation::apply(common,chosen);
+    drop(state);
+    if refresh { request_refresh(conn) } else { YD_OK }
+}
 struct Driver {
+    reference_policy: bool,
     displays: HashMap<i32, PublicGenericService>,
     connections: HashMap<i32, Shared>,
     cursor: Option<PublicServiceTmpl<MouseCursorSub>>,
@@ -40,6 +95,7 @@ static LIFECYCLE: Mutex<()> = Mutex::new(());
 fn driver() -> &'static Mutex<Driver> {
     DRIVER.get_or_init(|| {
         Mutex::new(Driver {
+            reference_policy: false,
             displays: HashMap::new(),
             connections: HashMap::new(),
             cursor: None,
@@ -50,6 +106,21 @@ fn driver() -> &'static Mutex<Driver> {
         })
     })
 }
+// Serialize policy changes with subscribe/unsubscribe so a capture service can
+// never start between validation and policy publication.
+pub fn configure_reference_policy(version: u32, mode: u32, reserved: u32) -> i32 {
+    if version != 1 || mode > 1 || reserved != 0 { return YD_ERR_ARG; }
+    let _lifecycle = LIFECYCLE.lock().unwrap();
+    let mut state = driver().lock().unwrap();
+    let active = !state.connections.is_empty();
+    set_reference_policy(&mut state.reference_policy, mode == 1, active)
+}
+fn set_reference_policy(current: &mut bool, requested: bool, active: bool) -> i32 {
+    if active && *current != requested { return YD_ERR_STATE; }
+    *current = requested;
+    YD_OK
+}
+
 fn cache(conn: i32) -> Option<Shared> {
     driver().lock().unwrap().connections.get(&conn).cloned()
 }
@@ -73,7 +144,7 @@ fn display_dimensions(display: i32) -> Result<(usize, usize), String> {
     Ok((geometry.width(), geometry.height()))
 }
 
-pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
+pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32, decoding: crate::video_negotiation::Decoding) -> i32 {
     let _lifecycle = LIFECYCLE.lock().unwrap();
     if !(1..=144).contains(&fps) || !(200_000..=100_000_000).contains(&bitrate) {
         return YD_ERR_ARG;
@@ -96,6 +167,11 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
         };
         (geometry.width(), geometry.height())
     };
+    let mut state = driver().lock().unwrap();
+    if state.connections.contains_key(&conn) { return YD_ERR_ARG; }
+    let mut viewers: Vec<_> = state.connections.values().map(|cache|cache.0.lock().unwrap().decoding).collect();
+    viewers.push(decoding);
+    let Some((common,chosen))=crate::video_negotiation::select(&viewers,crate::video_negotiation::available()) else {return YD_ERR_STATE;};
     // The codec context now receives the configured FPS, including its H.264
     // timing/level and per-frame rate-control budget. No nominal-30fps correction.
     let target = bitrate as f32 / 1000.0;
@@ -118,12 +194,14 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
     }
     let shared = Arc::new((
         Mutex::new(Cache {
+            decoding,codec:None,
             display,
             frames: VecDeque::new(),
             cursors: VecDeque::new(),
             last_key: None,
             last_cursor: None,
             pending: crate::video_window::Window::new(fps, bitrate / 1000),
+            references: Default::default(),
             feedback: crate::video_feedback::Feedback::default(),
             metrics: crate::video_metrics::Metrics::default(),
             epoch: Instant::now(),
@@ -134,10 +212,7 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
         }),
         Condvar::new(),
     ));
-    let mut state = driver().lock().unwrap();
-    if state.connections.contains_key(&conn) {
-        return YD_ERR_ARG;
-    }
+    crate::video_negotiation::apply(common,chosen);
     if state.connections.is_empty() {
         state.cursor_recorder = librustdesk::input_service::try_start_record_cursor_pos();
     }
@@ -172,6 +247,10 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
             .clone();
         PublicService::on_subscribe(&layout, sub.clone());
     }
+    // Apply before the first subscriber starts capture. Existing viewers share
+    // the same immutable process policy, including encoder rebuilds.
+    service.set_option_bool(librustdesk::video_service::YOODESK_REFERENCE_CONTROL_OPTION,
+        state.reference_policy);
     PublicService::on_subscribe(&service, sub.clone());
     PublicService::on_subscribe(&cursor, sub.clone());
     PublicService::on_subscribe(&position, sub);
@@ -252,59 +331,68 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32 {
                     shared.1.notify_all();
                     continue;
                 }
-                if let Some((bytes, key, _)) = super::h264_from(&msg) {
+                if let Some(mut pictures) = super::encoded_pictures_from(&msg) {
+                    let codec = pictures[0].3;
                     let mut c = shared.0.lock().unwrap();
                     if c.closed {
                         break;
                     }
-                    // refresh 之前已经排进原生通道的旧 key/delta 不能重新进入新预测链。
-                    if source_at < c.refresh_at {
+                    if !c.accept_video(codec, source_at) {
                         drop(c);
-                        librustdesk::video_service::notify_video_frame_fetched(
-                            display as usize,
-                            conn,
-                            None,
-                        );
+                        librustdesk::video_service::notify_video_frame_fetched(display as usize,conn,None);
                         continue;
                     }
-                    if c.waiting_key && !key {
-                        drop(c);
-                        librustdesk::video_service::notify_video_frame_fetched(
-                            display as usize,
-                            conn,
-                            None,
-                        );
-                        continue;
+                    if c.waiting_key {
+                        if let Some(first_key) = pictures.iter().position(|p| p.1) {
+                            pictures.drain(..first_key);
+                        } else {
+                            drop(c);
+                            librustdesk::video_service::notify_video_frame_fetched(display as usize,conn,None);
+                            continue;
+                        }
                     }
-                    let pts = (c.epoch.elapsed().as_millis() as i64).max(c.last_pts + 1);
-                    let credit = if c.frames.len() >= crate::video_window::MAX_FRAMES {
+                    let first_pts = (c.epoch.elapsed().as_millis() as i64).max(c.last_pts + 1);
+                    let reservations: Vec<_> = pictures.iter().enumerate().map(|(index,p)|
+                        (first_pts + index as i64,source_at,p.0.len())).collect();
+                    let credit = if pictures.len() > crate::video_window::MAX_FRAMES.saturating_sub(c.frames.len()) {
                         None
-                    } else { c.pending.admit(pts, source_at, bytes.len()) };
+                    } else { c.pending.admit_batch(&reservations) };
                     let Some(release_sdk) = credit else {
-                        c.frames.clear();
-                        c.waiting_key = true;
-                        c.pending.clear();
+                        if std::env::var_os("YOODESK_VIDEO_QOS_DIAGNOSTICS").is_some() {
+                            let (frames, bytes, blocked) = c.pending.usage();
+                            eprintln!("Desk video window reject: {}", serde_json::json!({
+                                "atMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),
+                                "pendingFrames":frames,"pendingBytes":bytes,"blocked":blocked,
+                                "frameLimit":c.pending.frame_limit(),"queuedFrames":c.frames.len(),
+                                "incomingPictures":reservations.len(),
+                                "incomingBytes":reservations.iter().map(|picture|picture.2).sum::<usize>(),
+                                "oldestAgeMs":c.pending.oldest().map(|at|Instant::now().saturating_duration_since(at).as_millis())
+                            }));
+                        }
+                        c.invalidate_video();
                         drop(c);
                         request_refresh(conn);
                         continue;
                     };
-                    c.last_pts = pts;
-                    if key {
-                        c.waiting_key = false;
-                        c.last_key = Some((bytes.clone(), key, pts));
+                    for (picture,(pts,_,_)) in pictures.into_iter().zip(reservations) {
+                        c.push_picture(&msg,picture,pts);
                     }
-                    c.frames.push_back((bytes, key, pts));
                     shared.1.notify_all();
                     drop(c);
                     if release_sdk {
                         librustdesk::video_service::notify_video_frame_fetched(display as usize, conn, None);
                     }
+                } else if matches!(&msg.union,Some(base::message_proto::message::Union::VideoFrame(_))) {
+                    // Invalid/oversized video must not strand the source credit.
+                    // Releasing fetch ownership is not a browser decoded ACK.
+                    request_refresh(conn);
                 }
             }
         });
     });
     // X11 静止画面会持续 WouldBlock；上游仅在采到变化帧时处理 new_subscribes。
-    // 业务层要先拿首帧才开放 WS，因此必须在原生订阅时主动重建，而不是等 WS 加入。
+    // 业务层先拿首帧才开放 WS，原生订阅时就请求独立可解码的关键帧。
+    // 是否需要重建由关键帧接口能力决定，不等 WS 加入再触发。
     request_refresh(conn)
 }
 
@@ -314,6 +402,37 @@ pub fn ack(conn: i32, pts: i64) -> i32 {
 
 pub fn ack_strict(conn: i32, pts: i64) -> i32 {
     ack_inner(conn, pts, true)
+}
+
+/// Versioned outcome: 0=decoded, 1=reset-retired, negative=rejected.
+pub fn ack_v2(conn: i32, pts: i64) -> i32 {
+    let Some(shared)=cache(conn) else { trace_ack_rejection(("cache-unavailable",0,0,0));return YD_ERR_STATE; };
+    let mut c=shared.0.lock().unwrap();
+    if c.closed {
+        let (_,pending,retired,evictions)=c.pending.ack_diagnostics(pts);
+        trace_ack_rejection(("closed",pending,retired,evictions));return YD_ERR_STATE;
+    }
+    if c.pending.take_retired(pts) { return 1; }
+    let Some(ack)=c.pending.ack(pts) else {
+        trace_ack_rejection(c.pending.ack_diagnostics(pts));
+        return YD_ERR_STATE;
+    };
+    let display=c.display;let now=Instant::now();
+    c.feedback.ack(ack.at,now);c.metrics.ack(ack.at,now,ack.frames,ack.bytes);
+    drop(c);
+    if ack.release_sdk { librustdesk::video_service::notify_video_frame_fetched(display as usize,conn,None); }
+    YD_OK
+}
+
+fn trace_ack_rejection((relation,pending,retired,evictions):(&'static str,usize,usize,u64)) {
+    if std::env::var("YOODESK_MEDIA_V2_DIAGNOSTICS").as_deref()!=Ok("1") {return;}
+    static REPORTS: std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+    let ordinal=REPORTS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+    if ordinal<128 {
+        eprintln!("media_v2_sdk_ack_rejection {}",serde_json::json!({"v":1,"ordinal":ordinal+1,
+            "relation":relation,"pending":pending,"retired":retired,"retiredEvictions":evictions,
+            "atUnixMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()}));
+    }
 }
 
 fn ack_inner(conn: i32, pts: i64, strict: bool) -> i32 {
@@ -340,7 +459,7 @@ fn ack_inner(conn: i32, pts: i64, strict: bool) -> i32 {
 pub fn discard(conn: i32, pts: &[i64]) -> i32 {
     let Some(shared) = cache(conn) else { return YD_ERR_STATE; };
     let mut c = shared.0.lock().unwrap();
-    let Some(discard) = c.pending.discard_batch_fetched(pts) else { return YD_ERR_STATE; };
+    let Some(discard) = c.pending.settle_discard_batch(pts) else { return YD_ERR_STATE; };
     let display = c.display;
     drop(c);
     if discard.release_sdk {
@@ -369,7 +488,7 @@ pub fn request_refresh(conn: i32) -> i32 {
     let mut affected = Vec::new();
     #[cfg(target_os = "linux")]
     let mut recently_healthy = false;
-    // 重建该显示器编码器时，所有观众都从新 IDR 开始，旧 delta 不再混进来。
+    // 刷新共享参考链时，所有观众都从新 IDR 开始，旧 delta 不再混进来。
     for (&id, shared) in &state.connections {
         let mut c = shared.0.lock().unwrap();
         if c.display != display {
@@ -385,10 +504,7 @@ pub fn request_refresh(conn: i32) -> i32 {
         {
             recently_healthy = true;
         }
-        c.frames.clear();
-        c.last_key = None;
-        c.waiting_key = true;
-        c.pending.clear();
+        c.invalidate_video();
         c.refresh_at = refresh_at;
         affected.push(id);
     }
@@ -410,7 +526,7 @@ pub fn replay(conn: i32) -> i32 {
     };
     let mut c = shared.0.lock().unwrap();
     if let Some(key) = c.last_key.clone() {
-        if c.pending.only(key.2) {
+        if c.pending.only(key.2) && (key.4.is_none() || c.references.can_replay_key(key.2)) {
             c.frames.clear();
             c.frames.push_back(key);
             shared.1.notify_all();
@@ -456,26 +572,47 @@ pub fn poll_cursor(conn: i32, data: *mut u8, cap: usize) -> i32 {
     len as i32
 }
 pub fn poll(conn: i32, data: *mut u8, cap: usize, frame: *mut Frame, timeout: u64) -> i32 {
-    if data.is_null() || frame.is_null() {
+    poll_inner(conn, data, cap, frame, std::ptr::null_mut(), std::ptr::null_mut(), timeout)
+}
+
+pub fn poll_v2(conn: i32, data: *mut u8, cap: usize, frame: *mut Frame, codec: *mut u32, timeout: u64) -> i32 {
+    if codec.is_null() { return YD_ERR_ARG; }
+    poll_inner(conn, data, cap, frame, codec, std::ptr::null_mut(), timeout)
+}
+
+pub fn poll_v3(conn: i32, data: *mut u8, cap: usize, frame: *mut crate::FrameV3, timeout: u64) -> i32 {
+    if frame.is_null() { return YD_ERR_ARG; }
+    poll_inner(conn,data,cap,std::ptr::null_mut(),std::ptr::null_mut(),frame,timeout)
+}
+
+fn poll_inner(conn: i32, data: *mut u8, cap: usize, frame: *mut Frame, codec: *mut u32,
+    reference_frame: *mut crate::FrameV3, timeout: u64) -> i32 {
+    if data.is_null() || (frame.is_null() && reference_frame.is_null()) {
         return YD_ERR_ARG;
     }
     let Some(shared) = cache(conn) else {
         return YD_ERR_STATE;
     };
-    let deadline = Instant::now() + Duration::from_millis(timeout);
+    let Some(deadline) = Instant::now().checked_add(Duration::from_millis(timeout)) else { return YD_ERR_ARG; };
     let mut c = shared.0.lock().unwrap();
     loop {
         if let Some(p) = c.frames.front() {
+            // The legacy ABI is H.264-only. Never silently relabel another codec.
+            if codec.is_null() && reference_frame.is_null() && p.3 != crate::video_codec_tag::VideoCodec::H264 { return YD_ERR_STATE; }
             if p.0.len() > cap {
                 return YD_ERR_ARG;
             }
             unsafe {
                 std::ptr::copy_nonoverlapping(p.0.as_ptr(), data, p.0.len());
-                *frame = Frame {
+                if !frame.is_null() { *frame = Frame {
                     len: p.0.len(),
                     key: i32::from(p.1),
                     pts: p.2,
-                };
+                }; }
+                if !codec.is_null() { *codec = p.3 as u32; }
+                if !reference_frame.is_null() {
+                    *reference_frame=crate::FrameV3::from_output(p.0.len(),p.1,p.3 as u32,p.2,p.4);
+                }
             }
             let pts = p.2;
             c.frames.pop_front();
@@ -526,6 +663,10 @@ pub fn unsubscribe(conn: i32) -> i32 {
     #[cfg(target_os = "linux")]
     if let Some(s) = &state.layout {
         PublicService::on_unsubscribe(s, conn);
+    }
+    let viewers: Vec<_> = state.connections.values().map(|cache|cache.0.lock().unwrap().decoding).collect();
+    if let Some((common,chosen))=crate::video_negotiation::select(&viewers,crate::video_negotiation::available()) {
+        crate::video_negotiation::apply(common,chosen);
     }
     let mut retired: Vec<Box<dyn PublicService>> = Vec::new();
     if !state
@@ -596,6 +737,167 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reference_policy_conflicts_leave_the_shared_mode_unchanged() {
+        let mut mode = false;
+        assert_eq!(set_reference_policy(&mut mode, true, false), YD_OK);
+        assert_eq!(set_reference_policy(&mut mode, true, true), YD_OK);
+        assert_eq!(set_reference_policy(&mut mode, false, true), YD_ERR_STATE);
+        assert!(mode);
+        // Closing the last viewer preserves the setting until explicitly changed.
+        assert_eq!(set_reference_policy(&mut mode, true, false), YD_OK);
+        assert_eq!(set_reference_policy(&mut mode, false, false), YD_OK);
+        assert!(!mode);
+        assert_eq!(set_reference_policy(&mut mode, true, true), YD_ERR_STATE);
+        assert!(!mode);
+    }
+
+    #[test]
+    fn reference_policy_rejects_invalid_ffi_values_before_accessing_driver() {
+        for (version,mode,reserved) in [(0,0,0),(2,1,0),(1,2,0),(1,u32::MAX,0),(1,1,1)] {
+            assert_eq!(crate::yd_engine_video_policy_v1(version,mode,reserved), YD_ERR_ARG);
+        }
+    }
+
+    #[test]
+    fn v3_poll_keeps_payload_and_reference_atomic_and_does_not_consume_failures() {
+        use crate::{FrameV3,YD_ENGINE_REFERENCE_KNOWN,YD_ENGINE_REFERENCE_DISPOSABLE};
+        use crate::video_codec_tag::VideoCodec;
+        let now=Instant::now();let conn=987659;
+        let mut pending=crate::video_window::Window::default();
+        pending.admit(100,now,3).unwrap();pending.admit(101,now,2).unwrap();
+        let known=Some(crate::video_reference_map::MappedReference {disposable:true,required_predecessor_pts:Some(90)});
+        let shared=Arc::new((Mutex::new(Cache {
+            decoding:crate::video_negotiation::Decoding::parse(7,3).unwrap(),codec:Some(VideoCodec::Av1),display:0,
+            frames:VecDeque::from([(vec![1,2,3],false,100,VideoCodec::Av1,known),
+                (vec![4,5],true,101,VideoCodec::Av1,None)]),cursors:VecDeque::new(),last_key:None,last_cursor:None,
+            pending,references:Default::default(),feedback:Default::default(),metrics:Default::default(),
+            epoch:now,last_pts:101,refresh_at:now,waiting_key:false,closed:false,
+        }),Condvar::new()));
+        driver().lock().unwrap().connections.insert(conn,shared.clone());
+        let mut bytes=[77u8;8];
+        let sentinel=FrameV3 {len:99,key:7,codec:77,pts:700,reference_flags:99,reserved:88,required_predecessor_pts:66};
+        let mut output=sentinel;
+        assert_eq!(crate::yd_engine_poll_v3(conn,bytes.as_mut_ptr(),1,&mut output,0),YD_ERR_ARG);
+        assert_eq!(output,sentinel);assert_eq!(bytes,[77;8]);
+        assert!(!shared.0.lock().unwrap().pending.is_fetched(100));
+        assert_eq!(crate::yd_engine_poll_v3(conn,bytes.as_mut_ptr(),bytes.len(),std::ptr::null_mut(),0),YD_ERR_ARG);
+        assert_eq!(crate::yd_engine_poll_v3(conn,std::ptr::null_mut(),bytes.len(),&mut output,0),YD_ERR_ARG);
+        assert_eq!(output,sentinel);
+        assert_eq!(crate::yd_engine_poll_v3(conn,bytes.as_mut_ptr(),bytes.len(),&mut output,0),YD_OK);
+        assert_eq!(&bytes[..output.len],&[1,2,3]);
+        assert_eq!((output.codec,output.pts,output.reference_flags,output.required_predecessor_pts,output.reserved),
+            (3,100,YD_ENGINE_REFERENCE_KNOWN|YD_ENGINE_REFERENCE_DISPOSABLE,90,0));
+        assert!(shared.0.lock().unwrap().pending.is_fetched(100));
+        assert_eq!(crate::yd_engine_poll_v3(conn,bytes.as_mut_ptr(),bytes.len(),&mut output,0),YD_OK);
+        assert_eq!(&bytes[..output.len],&[4,5]);
+        assert_eq!((output.pts,output.key,output.reference_flags,output.required_predecessor_pts),(101,1,0,-1));
+        let previous=output;let previous_bytes=bytes;
+        assert_eq!(crate::yd_engine_poll_v3(conn,bytes.as_mut_ptr(),bytes.len(),&mut output,0),YD_ERR_EMPTY);
+        assert_eq!(output,previous);assert_eq!(bytes,previous_bytes);
+        shared.0.lock().unwrap().closed=true;
+        assert_eq!(crate::yd_engine_poll_v3(conn,bytes.as_mut_ptr(),bytes.len(),&mut output,0),YD_ERR_STATE);
+        assert_eq!(output,previous);assert_eq!(bytes,previous_bytes);
+        driver().lock().unwrap().connections.remove(&conn);
+    }
+
+    #[test]
+    fn shared_encoded_metadata_is_translated_into_each_viewer_queue_and_invalidated() {
+        use scrap::codec::{Encoder,EncoderCfg};
+        let now=Instant::now();
+        let mut viewers=[100i64,900].map(|first|Cache {
+            decoding:crate::video_negotiation::Decoding::parse(7,3).unwrap(),codec:None,display:0,
+            frames:VecDeque::new(),cursors:VecDeque::new(),last_key:None,last_cursor:None,
+            pending:Default::default(),references:Default::default(),feedback:Default::default(),
+            metrics:Default::default(),epoch:now,last_pts:first-1,refresh_at:now,waiting_key:true,closed:false,
+        });
+        let mut encoder=Encoder::new(EncoderCfg::AOM(scrap::aom::AomEncoderConfig {
+            width:64,height:64,quality:1.0,keyframe_interval:None,
+        }),false).unwrap();
+        assert!(encoder.codec.configure_non_reference().unwrap());
+        let layout=encoder.yuvfmt();let pixels=vec![128u8;layout.stride.iter().sum::<usize>()*layout.h];
+        for index in 0..4i64 {
+            if index==2 {assert!(encoder.codec.request_non_reference().unwrap());}
+            let video=encoder.encode_to_message(scrap::EncodeInput::YUV(&pixels),index*10).unwrap();
+            let mut message=base::message_proto::Message::new();message.set_video_frame(video);
+            let shared=librustdesk::video_service::yoodesk_video_reference_message(message,&encoder);
+            for (viewer,first) in viewers.iter_mut().zip([100i64,900]) {
+                let picture=super::super::encoded_pictures_from(&shared).unwrap().remove(0);
+                assert!(viewer.accept_video(picture.3,now));
+                viewer.pending.admit(first+index,now,picture.0.len()).unwrap();
+                viewer.push_picture(&shared,picture,first+index);
+                let reference=viewer.frames.back().unwrap().4.unwrap();
+                assert_eq!(reference.disposable,index==2);
+                let expected=match index {0=>None,1=>Some(first),_=>Some(first+1)};
+                assert_eq!(reference.required_predecessor_pts,expected);
+            }
+        }
+        for viewer in &mut viewers {
+            assert!(!viewer.references.can_replay_key(viewer.last_key.as_ref().unwrap().2));
+            viewer.invalidate_video();
+            assert!(viewer.frames.is_empty());assert!(viewer.last_key.is_none());
+            assert!(viewer.waiting_key);assert_eq!(viewer.pending.usage().0,0);
+            assert!(viewer.references.map(40,viewer.last_pts+1,false,Some(scrap::codec::EncodedReferenceMetadata {
+                key:false,disposable:true,required_predecessor_pts:Some(30),
+            })).is_none());
+            assert!(viewer.references.map(0,viewer.last_pts+2,true,Some(scrap::codec::EncodedReferenceMetadata {
+                key:true,disposable:false,required_predecessor_pts:None,
+            })).is_some());
+        }
+    }
+
+    #[test]
+    fn codec_tagged_poll_preserves_codec_and_legacy_poll_never_relabels_it() {
+        use crate::video_codec_tag::VideoCodec;
+        let conn = 987658;
+        let now = Instant::now();
+        let mut pending = crate::video_window::Window::default();
+        pending.admit(111, now, 3).unwrap();
+        let shared = Arc::new((Mutex::new(Cache {
+            decoding:crate::video_negotiation::Decoding::LEGACY,codec:None,
+            display:0, frames:VecDeque::from([(vec![1,2,3],true,111,VideoCodec::Hevc,None)]),
+            cursors:VecDeque::new(),last_key:None,last_cursor:None,pending,
+            references:Default::default(),
+            feedback:Default::default(),metrics:Default::default(),epoch:now,last_pts:111,
+            refresh_at:now,waiting_key:false,closed:false,
+        }),Condvar::new()));
+        driver().lock().unwrap().connections.insert(conn,shared.clone());
+        let mut data=[0u8;8];let mut frame=Frame {len:99,key:0,pts:0};let mut codec=77u32;
+        assert_eq!(poll(conn,data.as_mut_ptr(),data.len(),&mut frame,0),YD_ERR_STATE);
+        assert!(!shared.0.lock().unwrap().pending.is_fetched(111));
+        assert_eq!(poll_v2(conn,data.as_mut_ptr(),1,&mut frame,&mut codec,0),YD_ERR_ARG);
+        assert_eq!((frame.len,codec),(99,77));
+        assert!(!shared.0.lock().unwrap().pending.is_fetched(111));
+        assert_eq!(poll_v2(conn,data.as_mut_ptr(),data.len(),&mut frame,std::ptr::null_mut(),0),YD_ERR_ARG);
+        assert_eq!(poll_v2(conn,data.as_mut_ptr(),data.len(),&mut frame,&mut codec,0),YD_OK);
+        assert_eq!(codec,VideoCodec::Hevc as u32);assert_eq!(&data[..frame.len],&[1,2,3]);
+        assert!(shared.0.lock().unwrap().pending.is_fetched(111));
+        {
+            let mut cache=shared.0.lock().unwrap();
+            cache.pending.admit(112,now,2).unwrap();
+            cache.frames.push_back((vec![4,5],false,112,VideoCodec::H264,None));
+        }
+        assert_eq!(poll(conn,data.as_mut_ptr(),data.len(),&mut frame,0),YD_OK);
+        assert_eq!(&data[..frame.len],&[4,5]);assert_eq!(frame.pts,112);
+        {
+            let mut cache=shared.0.lock().unwrap();
+            cache.codec=Some(VideoCodec::H264);
+            assert!(!cache.accept_codec(VideoCodec::Hevc));
+            assert!(cache.pending.is_fetched(112));
+            cache.decoding=crate::video_negotiation::Decoding::parse(3,2).unwrap();
+            assert!(!cache.accept_video(VideoCodec::Hevc,now-Duration::from_millis(1)));
+            assert_eq!(cache.codec,Some(VideoCodec::H264));
+            assert!(cache.pending.is_fetched(112));
+            assert!(cache.accept_codec(VideoCodec::Hevc));
+            assert!(!cache.pending.is_fetched(112));assert!(cache.waiting_key);
+            assert!(cache.frames.is_empty());assert!(cache.last_key.is_none());
+        }
+        assert_eq!(ack_v2(conn,112),1);
+        assert_eq!(ack_v2(conn,112),YD_ERR_STATE);
+        assert_eq!(shared.0.lock().unwrap().metrics.frames,0);
+        driver().lock().unwrap().connections.remove(&conn);
+    }
+
+    #[test]
     fn strict_ack_and_discard_do_not_forge_decode_feedback() {
         let conn = 987655;
         let now = Instant::now();
@@ -603,8 +905,10 @@ mod tests {
         for pts in [10,20,30] { pending.admit(pts,now,100).unwrap(); }
         pending.fetched(10); pending.fetched(20);
         let shared = Arc::new((Mutex::new(Cache {
+            decoding:crate::video_negotiation::Decoding::LEGACY,codec:None,
             display:0, frames:VecDeque::new(), cursors:VecDeque::new(), last_key:None,
             last_cursor:None, pending, feedback:Default::default(), metrics:Default::default(),
+            references:Default::default(),
             epoch:now, last_pts:30, refresh_at:now, waiting_key:false, closed:false,
         }),Condvar::new()));
         driver().lock().unwrap().connections.insert(conn,shared.clone());
@@ -636,9 +940,61 @@ mod tests {
         }
         assert_eq!(ack_strict(conn,30),YD_OK);
         assert_eq!(shared.0.lock().unwrap().metrics.frames,2);
+        {
+            let mut c=shared.0.lock().unwrap();
+            c.pending.admit(40,now,100).unwrap();c.pending.fetched(40);
+            c.pending.clear();
+            c.pending.admit(50,now,100).unwrap();c.pending.fetched(50);
+        }
+        assert_eq!(ack_v2(conn,40),1);
+        assert_eq!(ack_v2(conn,40),YD_ERR_STATE);
+        assert_eq!(ack_v2(conn,999),YD_ERR_STATE);
+        assert_eq!(shared.0.lock().unwrap().metrics.frames,2);
+        assert_eq!(shared.0.lock().unwrap().pending.usage().0,1);
+        assert_eq!(ack_v2(conn,50),YD_OK);
+        assert_eq!(shared.0.lock().unwrap().metrics.frames,3);
         driver().lock().unwrap().connections.remove(&conn);
         assert_eq!(is_fetched(conn,30),YD_ERR_STATE);
         assert_eq!(ack_strict(conn,30),YD_ERR_STATE);
+    }
+
+    #[test]
+    fn shared_qos_recovers_after_the_slow_viewer_leaves() {
+        fn fresh<T: Default>(_: &T) -> T { T::default() }
+        let mut qos = fresh(&*librustdesk::video_service::VIDEO_QOS.lock().unwrap());
+        let (fast, slow) = (987652, 987653);
+        for conn in [fast, slow] {
+            qos.on_connection_open(conn);
+            qos.user_custom_fps(conn, 144);
+            qos.user_auto_adjust_fps(conn, 144);
+            qos.user_image_quality(conn, 100 << 8);
+        }
+        qos.new_display("shared-feedback-test".into());
+        qos.set_support_changing_quality("shared-feedback-test", true);
+        qos.store_bitrate(8000);
+        // The pinned controller's startup guard uses wall time. This private
+        // instance neither starts capture nor mutates the global controller.
+        std::thread::sleep(Duration::from_millis(3100));
+        for _ in 0..12 {
+            qos.user_network_delay(fast, 25);
+            qos.user_network_delay(slow, 25);
+        }
+        assert_eq!(qos.fps(), 144);
+        // First healthy replies can initialize bitrate adaptation. Let its
+        // existing cooldown elapse before demanding a congestion response.
+        std::thread::sleep(Duration::from_millis(3100));
+        let healthy_ratio = qos.ratio();
+        for _ in 0..6 {
+            qos.user_network_delay(fast, 25);
+            qos.user_network_delay(slow, 425);
+        }
+        assert!(qos.ratio() < healthy_ratio, "shared QoS must reduce bitrate first");
+        assert!(qos.fps() < 144, "slow viewer must reduce the shared capture rate");
+        for _ in 0..12 { qos.user_network_delay(fast, 25); }
+        assert!(qos.fps() < 144, "fast replies must not hide the remaining slow viewer");
+        qos.on_connection_close(slow);
+        assert_eq!(qos.fps(), 144, "departed viewer must not leave a stale shared FPS limit");
+        qos.on_connection_close(fast);
     }
 
     #[test]

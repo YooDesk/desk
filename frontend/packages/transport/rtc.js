@@ -1,8 +1,12 @@
 import { dataChannelMux, bindMux } from './channel.js';
 import { RemoteHTTP, validateContext } from './http.js';
 import { MediaPeer } from './media-peer.js';
-import { mediaProfile } from './media-wire.js';
+import { MediaPeerV2 } from './media-peer-v2.js';
+import { mediaProfile } from './media-profile.js';
 import { openMediaSocket } from './media-socket.js';
+import { createLaneSignaling } from './carrier-lane-signaling.js';
+import { bindLaneChannel } from './carrier-lane-bootstrap.js';
+import { CARRIER_LANES_PROTOCOL } from './carrier-lanes.js';
 
 export class ConnectivityError extends Error {}
 
@@ -20,13 +24,27 @@ export async function connectRTC({
   timeoutMs = 15000,
   onDiagnostic,
   signal,
+  carrierLane,
 }) {
   validateContext(context);
-  mediaProfile(mediaRecoveryProfile);
+  const selectedMedia = mediaProfile(mediaRecoveryProfile);
+  if (carrierLane?.role === 'media' && (!enableMedia || selectedMedia.version !== 2))
+    throw new TypeError('media lane requires dependency2');
   if (!configuration || !signaling || typeof signaling.onClose !== 'function' || timeoutMs <= 0)
     throw new TypeError('explicit RTC configuration and signaling required');
   const pc = new RTCPeerConnection(configuration);
-  const mediaPeer = enableMedia ? new MediaPeer(pc, {profile:mediaRecoveryProfile}) : null;
+  if (carrierLane) {
+    try {
+      if (acceptCarrier && (carrierLane.role !== 'interactive' ||
+          !carrierLane.capabilities?.includes('carrier-lanes.resume.v1')))
+        throw new TypeError('negotiated interactive resume carrier required');
+      signaling = createLaneSignaling(signaling, carrierLane);
+    } catch (error) { pc.close(); throw error; }
+  }
+  const laneAbort = new AbortController();
+  const bootstrap = carrierLane ? pc.createDataChannel(`${CARRIER_LANES_PROTOCOL}:${carrierLane.role}`,
+    {ordered:true, protocol:CARRIER_LANES_PROTOCOL}) : null;
+  const mediaPeer = enableMedia ? (selectedMedia.version === 2 ? new MediaPeerV2(pc, {profile:mediaRecoveryProfile}) : new MediaPeer(pc, {profile:mediaRecoveryProfile})) : null;
   const started = performance.now();
   const progress = { phase: 'created', local: 0, remote: 0, errors: 0 };
   const snapshot = async (phase) => {
@@ -64,6 +82,8 @@ export async function connectRTC({
     reject = no;
   });
   const cleanup = () => {
+    laneAbort.abort(new Error('RTC connection closed'));
+    if (carrierLane) signaling.close();
     clearTimeout(timer);
     unsubscribe();
     unsubscribeClosed();
@@ -123,6 +143,9 @@ export async function connectRTC({
     () => fail(new ConnectivityError('ICE connection deadline exceeded')),
     timeoutMs,
   );
+  const laneReady = bootstrap ? bindLaneChannel(bootstrap, carrierLane, {signal:laneAbort.signal, timeoutMs}) : Promise.resolve();
+  void laneReady.catch(fail);
+  bootstrap?.addEventListener('close', () => fail(new ConnectivityError('carrier bootstrap closed')), {once:true});
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) {
     abort();
@@ -164,7 +187,18 @@ export async function connectRTC({
     () => {
       void (async () => {
         if (done) return;
+        await laneReady;
+        if (done) return;
         void snapshot('connected');
+        if (carrierLane?.role === 'media') {
+          await mediaPeer.whenAvailable({signal:laneAbort.signal});
+          if (done) return;
+          done = true;clearTimeout(timer);
+          signal?.removeEventListener('abort', abort);
+          channel.addEventListener('close', closePeer, {once:true});
+          resolve({mediaPeer, selectedPair, close:closePeer});
+          return;
+        }
         if (acceptCarrier) {
           channel.addEventListener('close', closePeer, { once: true });
           await acceptCarrier(channel, selectedPair);

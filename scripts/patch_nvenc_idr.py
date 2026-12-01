@@ -118,6 +118,8 @@ def patch_rustdesk(tree: Path):
     if sp.is_option_true(OPTION_REQUEST_IDR) {
         sp.set_option_bool(OPTION_REQUEST_IDR, false);
     }''')
+    if '        // YooDesk shared subscriber recovery.' in service.read_text(encoding="utf-8"):
+        return
     anchor = '        // On macOS, a refresh here would destroy a hardware encoder that has been fed a frame but'
     replace(service, anchor, '''        if sp.is_option_true(OPTION_REQUEST_IDR)
             && refresh_allowed(first_frame, encoder_warmed_up, encoder.latency_free())

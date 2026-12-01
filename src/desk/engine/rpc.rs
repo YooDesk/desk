@@ -58,6 +58,8 @@ struct State {
     generation: u64,
     transport: Option<Arc<dyn Transport>>,
     connections: HashMap<i32, u64>,
+    video_poll_v3: bool,
+    video_reference_policy: bool,
 }
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 fn state() -> &'static Mutex<State> {
@@ -71,6 +73,7 @@ pub fn set_transport(transport: Option<Arc<dyn Transport>>) {
     state.generation = state.generation.wrapping_add(1);
     let old = std::mem::replace(&mut state.transport, transport);
     state.connections.clear();
+    state.video_poll_v3=false;state.video_reference_policy=false;
     drop(state);
     if let Some(old) = old {
         old.close();
@@ -102,6 +105,64 @@ fn unavailable() -> ApiError {
 pub fn call(op: &str, args: Value) -> Option<Result<Reply, ApiError>> {
     call_expected(None, op, args)
 }
+
+// Policy preparation and subscribe share this gate so two subscriptions cannot
+// change the process policy between preparation and the first admitted viewer.
+static VIDEO_POLICY_TRANSACTION: Mutex<()> = Mutex::new(());
+
+pub(super) fn configure_video_policy(mode:u32)->Option<Result<Reply,ApiError>> {
+    let _transaction=VIDEO_POLICY_TRANSACTION.lock().unwrap_or_else(|e|e.into_inner());
+    configure_video_policy_expected(None,mode)
+}
+fn configure_video_policy_expected(expected:Option<u64>,mode:u32)->Option<Result<Reply,ApiError>> {
+    let guard=state().lock().unwrap_or_else(|e|e.into_inner());
+    if !guard.enabled {return None;}
+    if mode>1 {return Some(Err(unavailable()));}
+    let generation=guard.generation;
+    if expected.is_some_and(|expected|expected!=generation) {return Some(Err(unavailable()));}
+    let supported=guard.video_reference_policy && guard.video_poll_v3;
+    let legacy_default=mode==0 && !supported;
+    if guard.transport.is_none() {return Some(Err(unavailable()));}
+    drop(guard);
+    if legacy_default {return Some(Ok(Reply {value:serde_json::json!({}),bytes:Vec::new()}));}
+    if !supported {return Some(Err(unavailable()));}
+    call_expected(Some(generation),"video_policy_v1",super::video_policy::args(mode))
+}
+
+/// Prepare policy and admit the viewer against exactly one authenticated worker
+/// generation. Replacement at either boundary fails without replay or fallback.
+pub(super) fn subscribe_video_policy(mode:u32,op:&str,args:Value)->Option<Result<Reply,ApiError>> {
+    let _transaction=VIDEO_POLICY_TRANSACTION.lock().unwrap_or_else(|e|e.into_inner());
+    let guard=state().lock().unwrap_or_else(|e|e.into_inner());
+    if !guard.enabled {return None;}
+    if !matches!(op,"subscribe"|"subscribe_v2") {return Some(Err(unavailable()));}
+    let generation=guard.generation;
+    drop(guard);
+    match configure_video_policy_expected(Some(generation),mode) {
+        Some(Ok(_))=>call_expected(Some(generation),op,args),
+        Some(Err(error))=>Some(Err(error)),
+        None=>Some(Err(unavailable())),
+    }
+}
+
+pub(super) enum VideoPollReply { V2(Reply), V3 {reply:Reply,generation:u64} }
+
+pub(super) fn poll_video(conn:i32)->Option<Result<VideoPollReply,ApiError>> {
+    let guard=state().lock().unwrap_or_else(|e|e.into_inner());
+    if !guard.enabled {return None;}
+    let generation=guard.generation;let v3=guard.video_poll_v3;
+    drop(guard);
+    call_expected(Some(generation),if v3 {"poll_v3"}else{"poll_v2"},serde_json::json!({"conn":conn}))
+        .map(|result|result.map(|reply|if v3 {VideoPollReply::V3 {reply,generation}}else{VideoPollReply::V2(reply)}))
+}
+
+pub(super) fn invalidate_video_reply(generation:u64) {
+    let mut guard=state().lock().unwrap_or_else(|e|e.into_inner());
+    if guard.generation!=generation {return;}
+    guard.generation=guard.generation.wrapping_add(1);guard.video_poll_v3=false;guard.video_reference_policy=false;guard.connections.clear();
+    let old=guard.transport.take();drop(guard);
+    if let Some(old)=old {old.close();}
+}
 fn call_expected(expected: Option<u64>, op: &str, args: Value) -> Option<Result<Reply, ApiError>> {
     call_expected_payload(expected, op, args, None)
 }
@@ -125,7 +186,7 @@ fn call_expected_payload(
     };
     if let Some(conn) = args.get("conn").and_then(Value::as_i64) {
         if conn != 0
-            && op != "subscribe"
+            && !matches!(op,"subscribe" | "subscribe_v2")
             && guard.connections.get(&(conn as i32)) != Some(&generation)
         {
             return Some(Err(unavailable()));
@@ -133,7 +194,7 @@ fn call_expected_payload(
     }
     drop(guard);
     // 采集轮询可稍后再读；不能占用输入、解码确认和资源回收的名额。
-    let slots = if matches!(op, "poll" | "poll_cursor" | "poll_audio") {
+    let slots = if matches!(op, "poll" | "poll_v2" | "poll_v3" | "poll_cursor" | "poll_audio") {
         RequestSlot::acquire(&MEDIA_POLLS, 8, "desktop media poll limit")
     } else {
         RequestSlot::acquire(&REQUESTS, 32, "desktop worker request limit")
@@ -150,8 +211,29 @@ fn call_expected_payload(
     if guard.generation != generation {
         return Some(Err(unavailable()));
     }
+    if op=="capabilities" {
+        if let Ok(reply)=&result {
+            let negotiated=if reply.bytes.is_empty() {
+                super::video_poll::supports_v3(&reply.value).and_then(|poll|
+                    super::video_poll::supports_feature(&reply.value,super::video_policy::FEATURE)
+                        .map(|policy|(poll,policy)))
+            }else{Err(unavailable())};
+            match negotiated {
+                Ok((poll,policy))=>{guard.video_poll_v3=poll;guard.video_reference_policy=policy;},
+                Err(_)=>{
+                    guard.video_poll_v3=false;guard.video_reference_policy=false;guard.generation=guard.generation.wrapping_add(1);
+                    guard.connections.clear();let old=guard.transport.take();drop(guard);
+                    if let Some(old)=old {old.close();}
+                    return Some(Err(unavailable()));
+                }
+            }
+        }
+    }
+    if op=="video_policy_v1" && result.as_ref().is_ok_and(|reply|!super::video_policy::valid_reply(reply)) {
+        drop(guard);invalidate_video_reply(generation);return Some(Err(unavailable()));
+    }
     if result.is_ok() {
-        if op == "subscribe" {
+        if matches!(op,"subscribe" | "subscribe_v2") {
             guard
                 .connections
                 .insert(args["conn"].as_i64().unwrap_or(0) as i32, generation);
@@ -441,6 +523,213 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     #[test]
     #[ignore = "run in a dedicated process: changes permanent service proxy mode"]
+    fn reference_policy_negotiation_rejects_stale_and_malformed_replies() {
+        struct Peer {features:Vec<&'static str>,mode:u8,ops:Mutex<Vec<String>>,
+            next:Mutex<Option<Arc<dyn Transport>>>,closed:AtomicUsize}
+        impl Transport for Peer {
+            fn request(&self,op:&str,_args:Value)->Result<Reply,ApiError> {
+                self.ops.lock().unwrap().push(op.into());
+                if op=="capabilities" {return Ok(Reply {value:serde_json::json!({"_worker_protocol":{"v":1,"features":self.features}}),bytes:vec![]});}
+                if op=="subscribe_v2" && self.mode==4 {
+                    if let Some(next)=self.next.lock().unwrap().take() {set_transport(Some(next));}
+                }
+                if op=="video_policy_v1" {
+                    if self.mode!=4 {if let Some(next)=self.next.lock().unwrap().take() {set_transport(Some(next));}}
+                    if self.mode==1 {return Err(unavailable());}
+                    return Ok(Reply {value:if self.mode==2 {Value::Null}else{serde_json::json!({})},bytes:if self.mode==3 {vec![1]}else{vec![]}});
+                }
+                Ok(Reply {value:serde_json::json!({}),bytes:vec![]})
+            }
+            fn close(&self) {self.closed.fetch_add(1,Ordering::SeqCst);}
+        }
+        let make=|features,mode|Arc::new(Peer {features,mode,ops:Mutex::new(vec![]),next:Mutex::new(None),closed:AtomicUsize::new(0)});
+        let features=vec![super::super::video_poll::FEATURE,super::super::video_policy::FEATURE];
+        for offered in [vec![],vec![features[0]],vec![features[1]]] {
+            let peer=make(offered,0);set_transport(Some(peer.clone()));
+            call("capabilities",serde_json::json!({})).unwrap().unwrap();
+            assert!(configure_video_policy(0).unwrap().is_ok());
+            assert!(configure_video_policy(1).unwrap().is_err());
+            assert_eq!(peer.ops.lock().unwrap().as_slice(),["capabilities"]);
+        }
+        let peer=make(features.clone(),0);set_transport(Some(peer.clone()));
+        assert!(configure_video_policy(1).unwrap().is_err(),"no speculative policy request");
+        call("capabilities",serde_json::json!({})).unwrap().unwrap();
+        assert!(configure_video_policy(1).unwrap().is_ok());
+        REQUESTS.store(32,Ordering::SeqCst);
+        assert!(configure_video_policy(1).unwrap().is_err());REQUESTS.store(0,Ordering::SeqCst);
+        assert_eq!(peer.ops.lock().unwrap().iter().filter(|op|*op=="video_policy_v1").count(),1);
+        for mode in 1..=3 {
+            let bad=make(features.clone(),mode);set_transport(Some(bad.clone()));
+            call("capabilities",serde_json::json!({})).unwrap().unwrap();
+            assert!(configure_video_policy(1).unwrap().is_err());
+            assert_eq!(bad.ops.lock().unwrap().iter().filter(|op|*op=="video_policy_v1").count(),1,"no retry");
+            assert_eq!(bad.closed.load(Ordering::SeqCst),usize::from(mode!=1));
+            if mode==1 {assert!(worker_healthy(),"business error preserves worker");}
+        }
+        let replacement=make(vec![],0);let old=make(features,0);set_transport(Some(old.clone()));
+        call("capabilities",serde_json::json!({})).unwrap().unwrap();
+        *old.next.lock().unwrap()=Some(replacement.clone());
+        assert!(configure_video_policy(1).unwrap().is_err(),"late success cannot configure replacement");
+        assert!(configure_video_policy(1).unwrap().is_err());
+        assert!(replacement.ops.lock().unwrap().is_empty());
+        assert_eq!(replacement.closed.load(Ordering::SeqCst),0);
+        let features=vec![super::super::video_poll::FEATURE,super::super::video_policy::FEATURE];
+        let peer=make(features.clone(),0);set_transport(Some(peer.clone()));
+        call("capabilities",serde_json::json!({})).unwrap().unwrap();
+        assert!(EngineBackend::new().subscribe_v2(0,91,
+            crate::desk::encode::EncoderSettings {reference_policy_v1:1,..Default::default()},
+            super::super::VideoDecoding::parse(7,3).unwrap()).is_ok());
+        assert_eq!(peer.ops.lock().unwrap().as_slice(),["capabilities","video_policy_v1","subscribe_v2"]);
+        let admitted_generation=generation();
+        assert_eq!(state().lock().unwrap().connections.get(&91),Some(&admitted_generation));
+        let replacement=make(vec![],0);let peer=make(features.clone(),0);set_transport(Some(peer.clone()));
+        call("capabilities",serde_json::json!({})).unwrap().unwrap();
+        *peer.next.lock().unwrap()=Some(replacement.clone());
+        assert!(subscribe_video_policy(1,"subscribe_v2",serde_json::json!({"conn":92})).unwrap().is_err());
+        assert!(!peer.ops.lock().unwrap().iter().any(|op|op=="subscribe_v2"));
+        assert!(replacement.ops.lock().unwrap().is_empty());
+        assert!(!state().lock().unwrap().connections.contains_key(&92));
+        let replacement=make(vec![],0);let peer=make(features,4);set_transport(Some(peer.clone()));
+        call("capabilities",serde_json::json!({})).unwrap().unwrap();
+        *peer.next.lock().unwrap()=Some(replacement.clone());
+        assert!(subscribe_video_policy(1,"subscribe_v2",serde_json::json!({"conn":93})).unwrap().is_err());
+        assert!(!state().lock().unwrap().connections.contains_key(&93));
+        set_transport(None);
+    }
+
+    #[test]
+    #[ignore = "run in a dedicated process: changes permanent service proxy mode"]
+    fn video_poll_v3_negotiation_is_generation_scoped_and_never_retries_v2() {
+        struct Peer {
+            declaration:Option<Value>,mode:u8,ops:Mutex<Vec<String>>,closed:AtomicUsize,
+            replace_on_caps:Mutex<Option<Arc<dyn Transport>>>,
+        }
+        impl Transport for Peer {
+            fn request(&self,op:&str,_args:Value)->Result<Reply,ApiError> {
+                self.ops.lock().unwrap().push(op.into());
+                if op=="capabilities" {
+                    if let Some(next)=self.replace_on_caps.lock().unwrap().take() {set_transport(Some(next));}
+                    let mut value=serde_json::to_value(crate::desk::DeskCapabilities::none()).unwrap();
+                    if let Some(declaration)=&self.declaration {value["_worker_protocol"]=declaration.clone();}
+                    return Ok(Reply {value,bytes:Vec::new()});
+                }
+                if op=="poll_v3"&&self.mode==1 {return Err(unavailable());}
+                if op=="poll_v3"&&self.mode==2 {
+                    return Ok(Reply {value:serde_json::json!({"present":true,"key":false,"pts":100,"codec":3,
+                        "reference_flags":3,"reference_reserved":0,"required_predecessor_pts":100}),bytes:vec![1]});
+                }
+                if op=="poll_v3"&&self.mode==3 {
+                    return Ok(Reply {value:serde_json::json!({"present":true,"key":false,"pts":100,"codec":3,
+                        "reference_flags":3,"reference_reserved":0,"required_predecessor_pts":70}),bytes:vec![1]});
+                }
+                Ok(Reply {value:serde_json::json!({"present":false}),bytes:Vec::new()})
+            }
+            fn close(&self) {self.closed.fetch_add(1,Ordering::SeqCst);}
+        }
+        let make=|declaration,mode|Arc::new(Peer {declaration,mode,ops:Mutex::new(Vec::new()),
+            closed:AtomicUsize::new(0),replace_on_caps:Mutex::new(None)});
+        let declaration=serde_json::json!({"v":1,"features":[super::super::video_poll::FEATURE]});
+        let legacy=make(None,0);set_transport(Some(legacy.clone()));
+        call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
+        call("capabilities",serde_json::json!({})).unwrap().unwrap();
+        assert!(matches!(poll_video(81).unwrap().unwrap(),VideoPollReply::V2(_)));
+        assert!(!legacy.ops.lock().unwrap().iter().any(|op|op=="poll_v3"));
+
+        let modern=make(Some(declaration.clone()),0);set_transport(Some(modern.clone()));
+        call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
+        assert!(matches!(poll_video(81).unwrap().unwrap(),VideoPollReply::V2(_)),"no speculative v3 before declaration");
+        call("capabilities",serde_json::json!({})).unwrap().unwrap();
+        assert!(matches!(poll_video(81).unwrap().unwrap(),VideoPollReply::V3 {..}));
+        let before=modern.ops.lock().unwrap().len();assert!(poll_video(82).unwrap().is_err());
+        assert_eq!(modern.ops.lock().unwrap().len(),before,"unowned connection must not reach worker");
+        MEDIA_POLLS.store(8,Ordering::SeqCst);assert!(poll_video(81).unwrap().is_err());
+        MEDIA_POLLS.store(0,Ordering::SeqCst);
+        assert_eq!(modern.ops.lock().unwrap().len(),before,"v3 must use media quota");
+        let old_generation=generation();let downgraded=make(None,0);set_transport(Some(downgraded.clone()));
+        invalidate_video_reply(old_generation);assert_eq!(downgraded.closed.load(Ordering::SeqCst),0);
+        call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
+        assert!(matches!(poll_video(81).unwrap().unwrap(),VideoPollReply::V2(_)),"replacement clears declaration");
+
+        let valid=make(Some(declaration.clone()),3);set_transport(Some(valid));
+        call("capabilities",serde_json::json!({})).unwrap().unwrap();
+        call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
+        let packet=EngineBackend::new().poll_encoded(81,std::time::Duration::ZERO).unwrap().unwrap();
+        assert_eq!(packet.data,vec![1]);assert_eq!(packet.pts,100);
+        assert_eq!(packet.reference,Some(super::super::video_poll::VideoReference {disposable:true,required_predecessor_pts:Some(70)}));
+
+        let failing=make(Some(declaration.clone()),1);set_transport(Some(failing.clone()));
+        call("capabilities",serde_json::json!({})).unwrap().unwrap();
+        call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
+        assert!(poll_video(81).unwrap().is_err());
+        assert_eq!(failing.ops.lock().unwrap().iter().filter(|op|*op=="poll_v3").count(),1);
+        assert!(!failing.ops.lock().unwrap().iter().any(|op|op=="poll_v2"));
+
+        let corrupt=make(Some(declaration.clone()),2);set_transport(Some(corrupt.clone()));
+        call("capabilities",serde_json::json!({})).unwrap().unwrap();
+        call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
+        let engine=EngineBackend::new();assert!(engine.poll_encoded(81,std::time::Duration::ZERO).is_err());
+        assert_eq!(corrupt.closed.load(Ordering::SeqCst),1);assert!(!worker_healthy());
+        assert!(!corrupt.ops.lock().unwrap().iter().any(|op|op=="poll_v2"));
+
+        let replacement=make(None,0);let late=make(Some(declaration.clone()),0);
+        *late.replace_on_caps.lock().unwrap()=Some(replacement.clone());set_transport(Some(late));
+        assert!(call("capabilities",serde_json::json!({})).unwrap().is_err());
+        call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
+        assert!(matches!(poll_video(81).unwrap().unwrap(),VideoPollReply::V2(_)));
+
+        let bad=make(Some(serde_json::json!({"v":1,"features":[super::super::video_poll::FEATURE],"extra":1})),0);
+        set_transport(Some(bad.clone()));call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
+        assert!(call("capabilities",serde_json::json!({})).unwrap().is_err());
+        assert_eq!(bad.closed.load(Ordering::SeqCst),1);assert!(poll_video(81).unwrap().is_err());
+        set_transport(None);
+    }
+    #[test]
+    #[ignore = "run in a dedicated process: changes permanent service proxy mode"]
+    fn codec_subscription_and_updates_obey_worker_ownership() {
+        struct CodecTransport { calls: Mutex<Vec<(String,Value)>> }
+        impl Transport for CodecTransport {
+            fn request(&self, op: &str, args: Value) -> Result<Reply,ApiError> {
+                self.calls.lock().unwrap().push((op.to_owned(),args.clone()));
+                if op == "subscribe_v2" && args["conn"] == 82 { return Err(unavailable()); }
+                Ok(Reply {value:Value::Null,bytes:Vec::new()})
+            }
+            fn close(&self) {}
+        }
+        let transport=Arc::new(CodecTransport {calls:Mutex::new(Vec::new())});
+        set_transport(Some(transport.clone()));
+        let engine=EngineBackend;
+        let decoding=VideoDecoding::parse(7,3).unwrap();
+        for conn in [0,-1] {
+            assert!(engine.subscribe_v2(0,conn,crate::desk::encode::EncoderSettings::default(),decoding).is_err());
+            assert!(engine.video_codecs_v2(conn,decoding).is_err());
+        }
+        assert!(engine.video_codecs_v2(81,decoding).is_err());
+        assert!(transport.calls.lock().unwrap().is_empty());
+        engine.subscribe_v2(0,81,crate::desk::encode::EncoderSettings::default(),decoding).unwrap();
+        engine.video_codecs_v2(81,VideoDecoding::parse(1,1).unwrap()).unwrap();
+        {
+            let calls=transport.calls.lock().unwrap();
+            assert_eq!(calls[0].0,"subscribe_v2");
+            assert_eq!(calls[0].1["mask"],7);
+            assert_eq!(calls[0].1["preferred"],3);
+            assert_eq!(calls[1].0,"video_codecs_v2");
+            assert_eq!(calls[1].1["mask"],1);
+        }
+        assert!(engine.subscribe_v2(0,82,crate::desk::encode::EncoderSettings::default(),decoding).is_err());
+        let count=transport.calls.lock().unwrap().len();
+        assert!(engine.video_codecs_v2(82,decoding).is_err());
+        assert_eq!(transport.calls.lock().unwrap().len(),count);
+        engine.unsubscribe_conn(81).unwrap();
+        assert!(engine.video_codecs_v2(81,decoding).is_err());
+        engine.subscribe_v2(0,83,crate::desk::encode::EncoderSettings::default(),decoding).unwrap();
+        let replacement=Arc::new(CodecTransport {calls:Mutex::new(Vec::new())});
+        set_transport(Some(replacement.clone()));
+        assert!(engine.video_codecs_v2(83,decoding).is_err());
+        assert!(replacement.calls.lock().unwrap().is_empty());
+        set_transport(None);
+    }
+    #[test]
+    #[ignore = "run in a dedicated process: changes permanent service proxy mode"]
     fn binary_file_payload_preserves_bytes_and_rejects_replaced_worker_reply() {
         use std::sync::mpsc;
         use std::time::Duration;
@@ -671,6 +960,7 @@ mod tests {
         }
         // 用另一种轮询验证相同媒体配额，避免回归时测试也阻塞在模拟的 poll 上。
         let overflow = call("poll_cursor", json!({"conn":81})).unwrap();
+        let tagged_overflow = call("poll_v2", json!({"conn":81})).unwrap();
         let ack = call("ack_video", json!({"conn":81,"pts":1})).unwrap();
         let key = input().and_then(|mut sink| sink.key(KeyInput::Text("test".into())));
         let file = files_operation(81, || Ok(json!("block")), || {});
@@ -679,6 +969,7 @@ mod tests {
             assert!(poll.join().unwrap().is_ok());
         }
         assert!(matches!(overflow, Err(err) if err.status == 429));
+        assert!(matches!(tagged_overflow, Err(err) if err.status == 429));
         assert!(ack.is_ok());
         assert!(key.is_ok());
         assert_eq!(file.unwrap(), json!("block"));

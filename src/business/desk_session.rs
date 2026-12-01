@@ -4,8 +4,8 @@
 //! `created` → `connecting` → `transport_ready` → `active` → `closing` → `closed`
 //! 采集/编码初始化失败进入 `failed` 终态；关闭是幂等的。
 //!
-//! 一个会话独占一块显示器；同一显示器允许多个只读观察者，但输入只发给会话持有者的
-//! `InputSink`。帧通过有界 broadcast 分发，慢消费者只会丢帧，不会拖慢采集线程。
+//! 引擎模式下，同一显示器的会话共享编码服务与 QoS，各自持有 `InputSink` 和有界帧订阅。
+//! 慢观众参与共享降级；独立订阅队列不代表独立编码或吞吐隔离。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +21,7 @@ use super::model::{SessionInfo, SessionState, SessionStateKind, TargetAuthentica
 use crate::access::{AccessContext, Clock};
 use crate::desk::encode::{EncodedFrame, EncoderSettings, H264Encoder};
 use crate::desk::{Backend, InputSink};
+use crate::desk::video_codec_tag::VideoCodec;
 use crate::json::{codes, ApiError};
 
 /// Match the native 18-frame window so brief writer scheduling gaps do not lose H.264 references.
@@ -82,11 +83,16 @@ pub struct DeskSession {
     target_id: String,
     display: u32,
     read_only: bool,
+    video_codecs: Option<Vec<VideoCodec>>,
+    reduced_video_codecs: Mutex<Option<Vec<VideoCodec>>>,
+    native_video: bool,
     chat: Arc<super::chat::ChatRoom>,
     runtime: Mutex<Runtime>,
     events: EventBus,
     /// 已编码的 `hbb.Message` 字节。
     frames: broadcast::Sender<Arc<Vec<u8>>>,
+    frame_references: crate::desk::video_reference::FrameReferences,
+    exclusive_video: AtomicBool,
     /// 光标消息（`hbb.Message.cursor_data`/`cursor_position`），与帧共用同一 WS。
     cursors: broadcast::Sender<Arc<Vec<u8>>>,
     /// 请求采集线程发送一次关键帧快照（新观众需要可解码的起始帧）。
@@ -167,7 +173,42 @@ impl SnapshotSource for DeskSession {
     }
 }
 
+pub(crate) struct ExclusiveVideoStream(Arc<DeskSession>);
+impl Drop for ExclusiveVideoStream {
+    fn drop(&mut self) { self.0.exclusive_video.store(false,Ordering::Release); }
+}
+
 impl DeskSession {
+    pub(crate) fn video_reference(&self,frame:&Arc<Vec<u8>>,pts:i64)->Option<crate::desk::video_reference::VideoReference> {
+        self.frame_references.get(frame,pts)
+    }
+    fn reduce_video_codecs(&self, codecs: Vec<VideoCodec>) -> Result<serde_json::Value,ApiError> {
+        if !self.native_video { return Err(ApiError::new(501,codes::UNSUPPORTED_FEATURE,"video codec updates require native video")); }
+        #[cfg(feature = "desk-engine")]
+        let _media=self.media_lock.lock().unwrap_or_else(|e|e.into_inner());
+        self.require_active_endpoint()?;
+        let mut current=self.reduced_video_codecs.lock().unwrap_or_else(|e|e.into_inner());
+        require_codec_subset(current.as_deref(),&codecs)?;
+        if current.as_ref()==Some(&codecs) { return Ok(serde_json::json!({"changed":false})); }
+        #[cfg(feature = "desk-engine")]
+        {
+            let mask=codecs.iter().fold(0,|mask,codec|mask | match codec {VideoCodec::H264=>1,VideoCodec::Hevc=>2,VideoCodec::Av1=>4,_=>0});
+            let decoding=crate::desk::engine::VideoDecoding::parse(mask,codecs[0] as u32)?;
+            crate::desk::engine::EngineBackend.video_codecs_v2(self.engine_conn,decoding)?;
+            *current=Some(codecs);
+            Ok(serde_json::json!({"changed":true}))
+        }
+        #[cfg(not(feature = "desk-engine"))]
+        Err(ApiError::new(501,codes::UNSUPPORTED_FEATURE,"video codec updates require native video"))
+    }
+
+    pub(crate) fn supports_legacy_media(&self) -> bool {
+        self.video_codecs.as_ref().is_none_or(|codecs| codecs.as_slice() == [VideoCodec::H264])
+    }
+
+    fn allows_video_codec(&self, codec: VideoCodec) -> bool {
+        self.video_codecs.as_ref().map_or(codec == VideoCodec::H264,|codecs| codecs.contains(&codec))
+    }
     fn build_info(&self, runtime: &Runtime, base: &UrlBase) -> SessionInfo {
         let stream_available = runtime.stream_available
             && matches!(
@@ -327,6 +368,10 @@ impl DeskSession {
         let _guard = self.endpoint_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.require_active_endpoint()?;
         let action = value["action"].as_str().unwrap_or("");
+        if action == "video.codecs" {
+            let codecs=parse_codec_reduction(value)?;
+            return self.reduce_video_codecs(codecs);
+        }
         if action == "input.release" {
             if let Some(sink) = self
                 .input
@@ -412,6 +457,14 @@ impl DeskSession {
         crate::desk::engine::EngineBackend.ack_video_strict(self.engine_conn, pts)
     }
 
+    #[cfg(feature = "desk-engine")]
+    pub(crate) fn ack_video_v2(&self, pts: i64) -> Result<bool, ApiError> {
+        self.require_active_endpoint()?;
+        let _guard=self.media_lock.lock().unwrap_or_else(|e|e.into_inner());
+        self.require_active_endpoint()?;
+        crate::desk::engine::EngineBackend.ack_video_v2(self.engine_conn,pts)
+    }
+
     /// Internal v2 discard after stream ledger validation; no client PTS API.
     #[cfg(feature = "desk-engine")]
     pub(crate) fn discard_video(&self, pts: &[i64]) -> Result<(), ApiError> {
@@ -474,7 +527,19 @@ impl DeskSession {
 
     /// 订阅帧；返回接收者与当前是否可流。
     pub fn subscribe_frames(&self) -> Result<broadcast::Receiver<Arc<Vec<u8>>>, ApiError> {
+        self.subscribe_frames_mode(false)
+    }
+
+    pub(crate) fn subscribe_frames_v2(self: &Arc<Self>) -> Result<(broadcast::Receiver<Arc<Vec<u8>>>, Arc<ExclusiveVideoStream>), ApiError> {
+        let receiver = self.subscribe_frames_mode(true)?;
+        Ok((receiver,Arc::new(ExclusiveVideoStream(self.clone()))))
+    }
+
+    fn subscribe_frames_mode(&self, exclusive: bool) -> Result<broadcast::Receiver<Arc<Vec<u8>>>, ApiError> {
         let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if self.exclusive_video.load(Ordering::Acquire) || (exclusive && self.frames.receiver_count() != 0) {
+            return Err(ApiError::new(409,codes::STATE_CONFLICT,"exclusive video stream already attached"));
+        }
         if !runtime.stream_available {
             return Err(ApiError::new(
                 409,
@@ -483,6 +548,7 @@ impl DeskSession {
             ));
         }
         let receiver = self.frames.subscribe();
+        if exclusive { self.exclusive_video.store(true,Ordering::Release); }
         // 与最后订阅者退出后的关闭判断共用runtime锁，避免检查后新订阅被误关。
         drop(runtime);
         // 静态桌面不会产生增量更新，新观众必须收到一次 IDR 快照才能开画。
@@ -829,7 +895,7 @@ impl DeskSessionManager {
 
     /// 创建 desk 会话并启动采集线程。
     ///
-    /// `options` 仅接受 `display_id` 与 `read_only`；未知能力/目标返回明确错误。
+    /// Options include explicit decoder formats; omission preserves H264.
     pub fn create(
         &self,
         context: &AccessContext,
@@ -842,6 +908,13 @@ impl DeskSessionManager {
                 codes::NOT_FOUND,
                 "desk target must be \"local\"",
             ));
+        }
+        #[cfg(feature = "desk-engine")]
+        let native_video = self.backend.as_any_engine().is_some();
+        #[cfg(not(feature = "desk-engine"))]
+        let native_video = false;
+        if !native_video && options.video_codecs.as_ref().is_some_and(|codecs| !codecs.contains(&VideoCodec::H264)) {
+            return Err(ApiError::new(400,codes::UNSUPPORTED_FEATURE,"backend requires H264 decoding"));
         }
         let display = match &options.display_id {
             None => 0u32,
@@ -897,10 +970,15 @@ impl DeskSessionManager {
             target_id: target_id.to_string(),
             display,
             read_only: options.read_only || input.is_none(),
+            video_codecs: options.video_codecs.clone(),
+            reduced_video_codecs: Mutex::new(options.video_codecs.clone()),
+            native_video,
             chat: self.chat_for(context)?,
             runtime: Mutex::new(Runtime::new()),
             events: EventBus::new(16),
             frames: frame_tx,
+            frame_references:Default::default(),
+            exclusive_video: AtomicBool::new(false),
             cursors: cursor_tx,
             keyframe_requests: keyframe_tx,
             cursor_requests: cursor_request_tx,
@@ -988,7 +1066,12 @@ impl DeskSessionManager {
                     display_id,
                     engine_conn
                 );
-                if let Err(err) = engine.subscribe(display_id, engine_conn, encoder_settings) {
+                let subscription = if let Some(codecs) = &session.video_codecs {
+                    let mask = codecs.iter().fold(0,|mask,codec|mask | match codec {VideoCodec::H264=>1,VideoCodec::Hevc=>2,VideoCodec::Av1=>4,_=>0});
+                    crate::desk::engine::VideoDecoding::parse(mask,codecs[0] as u32)
+                        .and_then(|decoding|engine.subscribe_v2(display_id,engine_conn,encoder_settings,decoding))
+                } else { engine.subscribe(display_id,engine_conn,encoder_settings) };
+                if let Err(err) = subscription {
                     tracing::error!(session = %session.id, %err, "引擎订阅失败");
                     session.fail("capture_unavailable");
                     let _ = done.send(());
@@ -1317,12 +1400,29 @@ impl Drop for DeskSessionManager {
 }
 
 /// 创建会话时允许的 options 子集。
+fn parse_codec_reduction(value: &serde_json::Value) -> Result<Vec<VideoCodec>,ApiError> {
+    if !value.as_object().is_some_and(|object|object.len()==2 && object.contains_key("video_codecs") && object.get("action").and_then(serde_json::Value::as_str)==Some("video.codecs")) {
+        return Err(ApiError::new(400,codes::INVALID_REQUEST,"invalid video codec update fields"));
+    }
+    Ok(CreateOptions::from_json(&serde_json::json!({"video_codecs":value["video_codecs"]}))?.video_codecs.unwrap())
+}
+
+fn require_codec_subset(current: Option<&[VideoCodec]>, next: &[VideoCodec]) -> Result<(),ApiError> {
+    let Some(current)=current else { return Err(ApiError::new(501,codes::UNSUPPORTED_FEATURE,"legacy decoder capabilities are fixed")); };
+    if next.is_empty() || next.iter().any(|codec| !current.contains(codec)) || (next != current && next.len() >= current.len()) {
+        return Err(ApiError::new(400,codes::INVALID_REQUEST,"video capabilities can only be reduced"));
+    }
+    Ok(())
+}
+
+/// 创建会话时允许的 options 子集。
 #[derive(Debug, Clone, Default)]
 pub struct CreateOptions {
     /// 显示器 id（十进制字符串）。
     pub display_id: Option<String>,
     /// 只读会话：不注入输入。
     pub read_only: bool,
+    video_codecs: Option<Vec<VideoCodec>>,
 }
 
 impl CreateOptions {
@@ -1354,9 +1454,24 @@ impl CreateOptions {
                 ))
             }
         };
+        let video_codecs = object.get("video_codecs").map(|value| {
+            let values = value.as_array().filter(|values| !values.is_empty() && values.len() <= 3)
+                .ok_or_else(||ApiError::new(400,codes::INVALID_REQUEST,"video_codecs must contain 1 to 3 formats"))?;
+            let mut codecs = Vec::new();
+            for value in values {
+                let codec = match value.as_str() {
+                    Some("h264")=>VideoCodec::H264,Some("hevc")=>VideoCodec::Hevc,Some("av1")=>VideoCodec::Av1,
+                    _=>return Err(ApiError::new(400,codes::UNSUPPORTED_FEATURE,"unsupported video codec")),
+                };
+                if codecs.contains(&codec) { return Err(ApiError::new(400,codes::INVALID_REQUEST,"duplicate video codec")); }
+                codecs.push(codec);
+            }
+            Ok(codecs)
+        }).transpose()?;
         Ok(Self {
             display_id,
             read_only,
+            video_codecs,
         })
     }
 }
@@ -1393,7 +1508,7 @@ fn run_engine_loop(
     cursor_requests: std::sync::mpsc::Receiver<()>,
     stop: Arc<AtomicBool>,
 ) {
-    use crate::proto::{EncodedVideoFrame, EncodedVideoFrames, Message, VideoFrame};
+    use crate::proto::Message;
     use protobuf::Message as _;
 
     let mut first_frame = true;
@@ -1473,8 +1588,13 @@ fn run_engine_loop(
         }
         // 轮询窗口同时决定首帧延迟与光标延迟：太短会让首帧前空转多次，
         // 太长会让光标消息在等待帧时积压。
-        match engine.poll(engine_conn, ENGINE_POLL_TIMEOUT) {
-            Ok(Some((data, key, pts))) => {
+        match engine.poll_encoded(engine_conn, ENGINE_POLL_TIMEOUT) {
+            Ok(Some(packet)) => {
+                if !session.allows_video_codec(packet.codec) {
+                    session.fail("video_codec_not_negotiated");break;
+                }
+                let reference=packet.reference;
+                let (data,key,pts,codec)=(packet.data,packet.key,packet.pts,packet.codec);
                 tracing::trace!(
                     "引擎取到帧 session={} bytes={} key={}",
                     session.id,
@@ -1483,25 +1603,19 @@ fn run_engine_loop(
                 );
                 if first_frame {
                     first_frame = false;
-                    tracing::info!(session = %session.id, bytes = data.len(), key, "Desk 收到首个 H.264 帧");
+                    tracing::info!(session = %session.id, bytes = data.len(), key, "Desk 收到首个视频帧");
                     session.publish_state(SessionStateKind::TransportReady, true);
                     session.publish_state(SessionStateKind::Active, true);
                 }
-                let mut encoded = EncodedVideoFrame::new();
-                encoded.data = data;
-                encoded.key = key;
-                encoded.pts = pts;
-                let mut frames = EncodedVideoFrames::new();
-                frames.frames.push(encoded);
-                let mut video = VideoFrame::new();
-                video.set_h264s(frames);
-                video.display = session.display as i32;
-                let mut message = Message::new();
-                message.set_video_frame(video);
+                let Some(message)=crate::proto::video::packet(data,key,pts,codec,session.display as i32) else {
+                    session.fail("video_packet_invalid");break;
+                };
                 if let Ok(bytes) = message.write_to_bytes() {
                     // 无订阅者时不能伪造解码确认或污染基础耗时。
                     // 原生窗口有界等待，订阅者加入会请求新的完整 IDR 并释放旧链。
-                    let _ = session.frames.send(Arc::new(bytes));
+                    let frame=Arc::new(bytes);
+                    session.frame_references.record(&frame,pts,key,reference);
+                    let _ = session.frames.send(frame);
                 }
             }
             Ok(None) => {
@@ -1649,6 +1763,16 @@ mod tests {
             absolute_expires_at: SystemTime::UNIX_EPOCH + Duration::from_secs(20_000),
             created_at: SystemTime::UNIX_EPOCH,
         }
+    }
+
+    #[test]
+    fn operator_reference_policy_reaches_session_encoder_settings() {
+        let mut config=crate::config::tests::test_config();
+        config.video_reference_policy_v1=1;
+        let hub=crate::business::BusinessHub::with_config(
+            Arc::new(crate::desk::UnsupportedBackend {platform:"test"}), &config);
+        assert_eq!(hub.desk.encoder_settings.reference_policy_v1,1);
+        assert_eq!(hub.desk.encoder_settings.fps,config.fps);
     }
 
     fn manager() -> DeskSessionManager {
@@ -1908,6 +2032,25 @@ mod tests {
             .await
             .unwrap();
         // 此处只测试已就绪状态下的订阅/关闭锁序，不启动真实采集。
+        *session.runtime.lock().unwrap() = Runtime::new();
+        session.runtime.lock().unwrap().transition(SessionStateKind::TransportReady,true);
+        let legacy = session.subscribe_frames().unwrap();
+        assert!(session.subscribe_frames_v2().is_err());
+        drop(legacy);
+        let (exclusive,guard) = session.subscribe_frames_v2().unwrap();
+        assert!(session.subscribe_frames().is_err());
+        assert!(session.subscribe_frames_v2().is_err());
+        drop(exclusive);
+        // Guard retains ownership through the entire WS cleanup scope.
+        assert!(session.subscribe_frames().is_err());
+        let operation_guard = guard.clone();
+        drop(guard);
+        // An SDK operation retains the same lease after its WS is canceled.
+        assert!(session.subscribe_frames().is_err());
+        assert!(session.subscribe_frames_v2().is_err());
+        drop(operation_guard);
+        let legacy = session.subscribe_frames().unwrap();
+        drop(legacy);
         for _ in 0..128 {
             *session.runtime.lock().unwrap() = Runtime::new();
             session
@@ -1949,6 +2092,58 @@ mod tests {
         let parsed = CreateOptions::from_json(&options).unwrap();
         assert_eq!(parsed.display_id.as_deref(), Some("1"));
         assert!(parsed.read_only);
+    }
+
+    #[test]
+    fn video_capabilities_are_explicit_ordered_and_do_not_guess_unknown_formats() {
+        let vectors: serde_json::Value=serde_json::from_str(include_str!("../../protocol/vectors-v2/desk-video-codecs.json")).unwrap();
+        for case in vectors["cases"].as_array().unwrap() {
+            let parsed=CreateOptions::from_json(&case["options"]);
+            assert_eq!(parsed.is_ok(),case["valid"].as_bool().unwrap(),"{}",case["options"]);
+            if let Ok(options)=parsed {
+                assert_eq!(options.video_codecs.as_ref().is_none_or(|codecs|codecs.as_slice()==[VideoCodec::H264]),case["legacy_media"].as_bool().unwrap());
+            }
+        }
+        assert!(CreateOptions::from_json(&serde_json::json!({})).unwrap().video_codecs.is_none());
+        let options=CreateOptions::from_json(&serde_json::json!({"video_codecs":["av1","h264"]})).unwrap();
+        assert_eq!(options.video_codecs.unwrap(),vec![VideoCodec::Av1,VideoCodec::H264]);
+        for values in [serde_json::json!([]),serde_json::json!(null),serde_json::json!(["vp9"]),
+            serde_json::json!(["h264","h264"]),serde_json::json!([1]),serde_json::json!("h264")] {
+            assert!(CreateOptions::from_json(&serde_json::json!({"video_codecs":values})).is_err());
+        }
+    }
+
+    #[test]
+    fn codec_reduction_cannot_expand_or_change_legacy_capabilities() {
+        let vectors:serde_json::Value=serde_json::from_str(include_str!("../../protocol/vectors-v2/desk-video-codec-reduction.json")).unwrap();
+        for case in vectors["cases"].as_array().unwrap() {
+            let parsed=parse_codec_reduction(&case["request"]);
+            assert_eq!(parsed.is_ok(),case["schema_valid"].as_bool().unwrap());
+            if let Ok(next)=parsed {
+                let current=if case["current"].is_null() {None} else {Some(CreateOptions::from_json(&serde_json::json!({"video_codecs":case["current"]})).unwrap().video_codecs.unwrap())};
+                assert_eq!(require_codec_subset(current.as_deref(),&next).is_ok(),case["accepted"].as_bool().unwrap());
+            }
+        }
+        assert!(require_codec_subset(None,&[VideoCodec::H264]).is_err());
+        let current=[VideoCodec::Av1,VideoCodec::H264];
+        assert!(require_codec_subset(Some(&current),&[VideoCodec::H264]).is_ok());
+        assert!(require_codec_subset(Some(&current),&current).is_ok());
+        assert!(require_codec_subset(Some(&current),&[]).is_err());
+        assert!(require_codec_subset(Some(&current),&[VideoCodec::Hevc]).is_err());
+        assert!(require_codec_subset(Some(&[VideoCodec::H264]),&current).is_err());
+    }
+
+    #[tokio::test]
+    async fn session_codec_contract_keeps_legacy_media_h264_only() {
+        let manager=DeskSessionManager::new(Arc::new(ConcurrentBackend {barrier:None,fail_input:AtomicBool::new(false)}));
+        let options=CreateOptions::from_json(&serde_json::json!({"read_only":true,"video_codecs":["av1","h264"]})).unwrap();
+        let session=manager.create(&context(),"local",&options).unwrap();
+        assert!(!session.supports_legacy_media());
+        assert!(session.allows_video_codec(VideoCodec::H264));
+        assert!(session.allows_video_codec(VideoCodec::Av1));
+        assert!(!session.allows_video_codec(VideoCodec::Hevc));
+        let options=CreateOptions::from_json(&serde_json::json!({"video_codecs":["av1"]})).unwrap();
+        assert!(manager.create(&context(),"local",&options).is_err());
     }
 
     #[test]

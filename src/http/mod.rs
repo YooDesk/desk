@@ -82,10 +82,15 @@ pub(crate) async fn send_ws_message(
     socket: &mut axum::extract::ws::WebSocket,
     message: axum::extract::ws::Message,
 ) -> Result<(), ()> {
-    tokio::time::timeout(std::time::Duration::from_secs(10), socket.send(message))
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())
+    send_ws_message_outcome(socket,message).await.map_err(|_|())
+}
+#[derive(Debug,PartialEq,Eq)]
+pub(crate) enum WsWriteError {Deadline,Transport}
+pub(crate) async fn send_ws_message_outcome(
+    socket:&mut axum::extract::ws::WebSocket,message:axum::extract::ws::Message,
+)->Result<(),WsWriteError>{
+    tokio::time::timeout(std::time::Duration::from_secs(10),socket.send(message))
+        .await.map_err(|_|WsWriteError::Deadline)?.map_err(|_|WsWriteError::Transport)
 }
 
 #[cfg(test)]
@@ -110,7 +115,7 @@ async fn websocket_write_deadline_releases_stalled_connection() {
                     let mut result = Ok(());
                     for _ in 0..256 {
                         result =
-                            send_ws_message(&mut socket, Message::Binary(payload.clone())).await;
+                            send_ws_message_outcome(&mut socket, Message::Binary(payload.clone())).await;
                         if result.is_err() {
                             break;
                         }
@@ -128,13 +133,19 @@ async fn websocket_write_deadline_releases_stalled_connection() {
         .await
         .expect("stalled socket was not released")
         .unwrap();
-    assert!(result.is_err());
+    assert_eq!(result,Err(WsWriteError::Deadline));
     assert!(started.elapsed() >= Duration::from_secs(9));
     drop(client);
     server.abort();
 }
 mod media_lane;
+mod media_recovery;
 #[allow(dead_code)] // Unadvertised v2 candidate; not reachable from v1 controls.
 mod media_discard_v2;
 #[allow(dead_code)] // Host v2 source classification, awaiting stream wiring.
 mod media_source_v2;
+#[allow(dead_code)]
+mod media_stream_v2;
+
+#[allow(dead_code)]
+mod media_stream_trace;

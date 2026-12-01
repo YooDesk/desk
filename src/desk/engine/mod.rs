@@ -19,14 +19,106 @@ use crate::json::{codes, ApiError};
 use serde_json::{json, Value};
 
 pub mod rpc;
+mod video_poll;
+mod video_policy;
 pub(crate) mod worker;
+pub(crate) use crate::desk::video_codec_tag::VideoCodec;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VideoDecoding {
+    mask: u32,
+    preferred: u32,
+}
+
+impl VideoDecoding {
+    pub(crate) fn parse(mask: u32, preferred: u32) -> Result<Self, ApiError> {
+        let bit = match preferred { 0 => 0, 1 => 1, 2 => 2, 3 => 4, _ => 8 };
+        if mask == 0 || mask & !7 != 0 || bit & !mask != 0 {
+            return Err(ApiError::new(400, codes::INVALID_REQUEST, "invalid video decoder capabilities"));
+        }
+        Ok(Self { mask, preferred })
+    }
+}
+
+/// Codec-tagged native packet. Only negotiated formats may reach a browser.
+pub(crate) struct VideoPacket {
+    pub data: Vec<u8>,
+    pub key: bool,
+    pub pts: i64,
+    pub codec: VideoCodec,
+    pub reference: Option<video_poll::VideoReference>,
+}
+
+fn video_reply_error() -> ApiError {
+    ApiError::new(503, codes::DESK_ENGINE, "invalid codec-tagged video reply")
+}
+
+fn checked_video_packet(data: Vec<u8>, key: bool, pts: i64, tag: u32) -> Result<VideoPacket, ApiError> {
+    if data.is_empty() || pts < 0 { return Err(video_reply_error()); }
+    let codec = VideoCodec::from_tag(tag).ok_or_else(video_reply_error)?;
+    Ok(VideoPacket {data,key,pts,codec,reference:None})
+}
+
+fn decode_video_reply(reply: rpc::Reply) -> Result<Option<VideoPacket>, ApiError> {
+    match reply.value["present"].as_bool() {
+        Some(false) if reply.bytes.is_empty() => Ok(None),
+        Some(true) if !reply.bytes.is_empty() => {
+            let codec = reply.value["codec"].as_u64().and_then(|v| u32::try_from(v).ok()).ok_or_else(video_reply_error)?;
+            let key = reply.value["key"].as_bool().ok_or_else(video_reply_error)?;
+            let pts = reply.value["pts"].as_i64().ok_or_else(video_reply_error)?;
+            checked_video_packet(reply.bytes,key,pts,codec).map(Some)
+        }
+        _ => Err(video_reply_error()),
+    }
+}
+
+fn h264_packet(packet: VideoPacket) -> Result<(Vec<u8>, bool, i64), ApiError> {
+    if packet.codec != VideoCodec::H264 {
+        return Err(ApiError::new(503, codes::DESK_ENGINE, "video codec was not negotiated"));
+    }
+    Ok((packet.data, packet.key, packet.pts))
+}
+
+#[cfg(test)]
+mod codec_reply_tests {
+    use super::*;
+    fn reply(value: Value, bytes: Vec<u8>) -> rpc::Reply { rpc::Reply {value,bytes} }
+
+    #[test]
+    fn tagged_reply_preserves_format_and_legacy_output_requires_h264() {
+        let packet=decode_video_reply(reply(json!({"present":true,"codec":2,"key":true,"pts":7}),vec![1,2])).unwrap().unwrap();
+        assert_eq!(packet.codec,VideoCodec::Hevc);
+        assert!(h264_packet(packet).is_err());
+        let packet=decode_video_reply(reply(json!({"present":true,"codec":1,"key":false,"pts":8}),vec![3])).unwrap().unwrap();
+        assert_eq!(h264_packet(packet).unwrap(),(vec![3],false,8));
+        assert!(decode_video_reply(reply(json!({"present":false}),Vec::new())).unwrap().is_none());
+    }
+
+    #[test]
+    fn malformed_codec_or_frame_metadata_never_defaults_to_h264() {
+        for value in [
+            json!({"present":true,"key":true,"pts":7}),
+            json!({"present":true,"codec":0,"key":true,"pts":7}),
+            json!({"present":true,"codec":6,"key":true,"pts":7}),
+            json!({"present":true,"codec":u64::MAX,"key":true,"pts":7}),
+            json!({"present":true,"codec":"1","key":true,"pts":7}),
+            json!({"present":true,"codec":1,"key":1,"pts":7}),
+            json!({"present":true,"codec":1,"key":true,"pts":-1}),
+            json!({"present":false}),Value::Null,
+        ] { assert!(decode_video_reply(reply(value,vec![1])).is_err()); }
+        assert!(decode_video_reply(reply(json!({"present":true,"codec":1,"key":true,"pts":7}),Vec::new())).is_err());
+    }
+}
 
 extern "C" {
     #[cfg(target_os = "linux")]
     fn yd_engine_wayland_flags() -> u32;
     fn yd_engine_init() -> i32;
     fn yd_engine_list_displays(out: *mut [i32; 5], capacity: usize) -> i32;
+    fn yd_engine_video_policy_v1(version: u32, mode: u32, reserved: u32) -> i32;
     fn yd_engine_subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> i32;
+    fn yd_engine_subscribe_v2(display: i32, conn: i32, fps: u32, bitrate: u32, mask: u32, preferred: u32) -> i32;
+    fn yd_engine_video_codecs_v2(conn: i32, mask: u32, preferred: u32) -> i32;
     fn yd_engine_unsubscribe() -> i32;
     fn yd_engine_replay_keyframe(conn: i32) -> i32;
     fn yd_engine_unsubscribe_conn(conn: i32) -> i32;
@@ -34,16 +126,19 @@ extern "C" {
     fn yd_engine_replay_cursor(conn: i32) -> i32;
     fn yd_engine_video_ack(conn: i32, pts: i64) -> i32;
     fn yd_engine_video_ack_strict(conn: i32, pts: i64) -> i32;
+    fn yd_engine_video_ack_v2(conn: i32, pts: i64) -> i32;
     fn yd_engine_video_is_fetched(conn: i32, pts: i64) -> i32;
     fn yd_engine_video_discard(conn: i32, pts: *const i64, len: usize) -> i32;
     fn yd_engine_video_refresh(conn: i32) -> i32;
-    fn yd_engine_poll(
+    fn yd_engine_poll_v2(
         conn: i32,
         data: *mut u8,
         capacity: usize,
         frame: *mut RawFrame,
+        codec: *mut u32,
         timeout_ms: u64,
     ) -> i32;
+    fn yd_engine_poll_v3(conn:i32,data:*mut u8,capacity:usize,frame:*mut RawFrameV3,timeout_ms:u64)->i32;
     fn yd_engine_set_input_enabled(enabled: i32);
     fn yd_engine_mouse(mask: i32, x: i32, y: i32) -> i32;
     fn yd_engine_key_with_modifiers(code: i32, down: i32, modifiers: u32) -> i32;
@@ -61,6 +156,11 @@ struct RawFrame {
     len: usize,
     key: i32,
     pts: i64,
+}
+
+#[repr(C)]
+struct RawFrameV3 {
+    len:usize,key:i32,codec:u32,pts:i64,reference_flags:u32,reserved:u32,required_predecessor_pts:i64,
 }
 
 /// 引擎成功码。
@@ -98,7 +198,19 @@ pub fn run_user_input_service() -> i32 {
 /// 引擎后端。
 pub struct EngineBackend;
 
+static NATIVE_VIDEO_POLICY_TRANSACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl EngineBackend {
+    pub(crate) fn video_reference_policy(&self, mode: u32) -> Result<(), ApiError> {
+        video_policy::parse(&video_policy::args(mode))?;
+        if let Some(result) = rpc::configure_video_policy(mode) { return result.map(|_| ()); }
+        let _transaction=NATIVE_VIDEO_POLICY_TRANSACTION.lock().unwrap_or_else(|e|e.into_inner());
+        match unsafe { yd_engine_video_policy_v1(1, mode, 0) } {
+            0 => Ok(()),
+            _ => Err(ApiError::new(503,codes::DESK_ENGINE,"video reference policy unavailable or active")),
+        }
+    }
+
     /// 初始化引擎；幂等。
     pub fn new() -> Self {
         if rpc::enabled() {
@@ -448,19 +560,53 @@ impl EngineBackend {
         conn: i32,
         settings: crate::desk::encode::EncoderSettings,
     ) -> Result<(), ApiError> {
-        if let Some(result) = rpc::call(
-            "subscribe",
-            json!({"display":display_index,"conn":conn,"fps":settings.fps,"bitrate":settings.bitrate_bps}),
-        ) {
+        self.subscribe_decoding(display_index, conn, settings, None, None)
+    }
+
+    pub(crate) fn subscribe_v2(&self, display_index: u32, conn: i32,
+        settings: crate::desk::encode::EncoderSettings, decoding: VideoDecoding) -> Result<(), ApiError> {
+        if conn <= 0 { return Err(ApiError::new(400,codes::INVALID_REQUEST,"invalid video connection")); }
+        self.subscribe_decoding(display_index, conn, settings, Some(decoding), None)
+    }
+
+    /// Operator policy path; private until Host settings propagation is wired.
+    pub(crate) fn subscribe_reference_policy(&self, display_index:u32,conn:i32,
+        settings:crate::desk::encode::EncoderSettings,decoding:Option<VideoDecoding>,mode:u32)
+        -> Result<(),ApiError> {
+        video_policy::parse(&video_policy::args(mode))?;
+        if conn<=0 {return Err(ApiError::new(400,codes::INVALID_REQUEST,"invalid video connection"));}
+        self.subscribe_decoding(display_index,conn,settings,decoding,Some(mode))
+    }
+
+    fn subscribe_decoding(&self, display_index: u32, conn: i32,
+        settings: crate::desk::encode::EncoderSettings, decoding: Option<VideoDecoding>, policy:Option<u32>) -> Result<(), ApiError> {
+        video_policy::parse(&video_policy::args(settings.reference_policy_v1))?;
+        let policy=policy.or_else(||(settings.reference_policy_v1!=0).then_some(settings.reference_policy_v1));
+        let display = i32::try_from(display_index).map_err(|_| ApiError::new(400,codes::INVALID_REQUEST,"invalid display index"))?;
+        let mut args = json!({"display":display_index,"conn":conn,"fps":settings.fps,"bitrate":settings.bitrate_bps});
+        if let Some(decoding) = decoding {
+            args["mask"] = json!(decoding.mask);
+            args["preferred"] = json!(decoding.preferred);
+        }
+        let op=if decoding.is_some() {"subscribe_v2"}else{"subscribe"};
+        let proxied=match policy {
+            Some(mode)=>rpc::subscribe_video_policy(mode,op,args),
+            None=>rpc::call(op,args),
+        };
+        if let Some(result) = proxied {
             return result.map(|_| ());
         }
+        let _transaction=NATIVE_VIDEO_POLICY_TRANSACTION.lock().unwrap_or_else(|e|e.into_inner());
+        if let Some(mode)=policy {
+            if unsafe {yd_engine_video_policy_v1(1,mode,0)}!=0 {
+                return Err(ApiError::new(503,codes::DESK_ENGINE,"video reference policy unavailable or active"));
+            }
+        }
         let rc = unsafe {
-            yd_engine_subscribe(
-                display_index as i32,
-                conn,
-                settings.fps,
-                settings.bitrate_bps,
-            )
+            match decoding {
+                Some(decoding) => yd_engine_subscribe_v2(display,conn,settings.fps,settings.bitrate_bps,decoding.mask,decoding.preferred),
+                None => yd_engine_subscribe(display,conn,settings.fps,settings.bitrate_bps),
+            }
         };
         #[cfg(target_os = "macos")]
         if rc == -3 {
@@ -485,6 +631,17 @@ impl EngineBackend {
                 codes::DESK_ENGINE,
                 "engine subscribe failed",
             ))
+        }
+    }
+
+    pub(crate) fn video_codecs_v2(&self, conn: i32, decoding: VideoDecoding) -> Result<(), ApiError> {
+        if conn <= 0 { return Err(ApiError::new(400,codes::INVALID_REQUEST,"invalid video connection")); }
+        if let Some(result) = rpc::call("video_codecs_v2",json!({"conn":conn,"mask":decoding.mask,"preferred":decoding.preferred})) {
+            return result.map(|_| ());
+        }
+        let rc = unsafe { yd_engine_video_codecs_v2(conn,decoding.mask,decoding.preferred) };
+        if rc == YD_OK { Ok(()) } else {
+            Err(ApiError::new(503,codes::DESK_ENGINE,"engine video capability update failed"))
         }
     }
 
@@ -597,38 +754,65 @@ impl EngineBackend {
         conn: i32,
         timeout: Duration,
     ) -> Result<Option<(Vec<u8>, bool, i64)>, ApiError> {
-        if let Some(result) = rpc::call("poll", json!({"conn":conn})) {
-            return result.map(|r| {
-                if r.value["present"] == true {
-                    Some((
-                        r.bytes,
-                        r.value["key"] == true,
-                        r.value["pts"].as_i64().unwrap_or(0),
-                    ))
-                } else {
-                    None
+        self.poll_encoded(conn, timeout)?.map(h264_packet).transpose()
+    }
+
+    pub(crate) fn poll_encoded(&self, conn: i32, timeout: Duration) -> Result<Option<VideoPacket>, ApiError> {
+        if let Some(result)=rpc::poll_video(conn) {
+            return result.and_then(|reply|match reply {
+                rpc::VideoPollReply::V2(reply)=>decode_video_reply(reply),
+                rpc::VideoPollReply::V3 {reply,generation}=>{
+                    let result=video_poll::decode(reply);
+                    if result.is_err() {rpc::invalidate_video_reply(generation);}
+                    result
                 }
             });
         }
+        self.poll_encoded_native_v3(conn,timeout)
+    }
+
+    fn poll_encoded_native_v3(&self,conn:i32,timeout:Duration)->Result<Option<VideoPacket>,ApiError> {
+        let mut buffer=vec![0u8;8<<20];
+        let mut frame=RawFrameV3 {len:0,key:0,codec:0,pts:0,reference_flags:0,reserved:0,required_predecessor_pts:-1};
+        let rc=unsafe {yd_engine_poll_v3(conn,buffer.as_mut_ptr(),buffer.len(),&mut frame,
+            timeout.as_millis().try_into().map_err(|_|video_reply_error())?)};
+        match rc {
+            YD_OK=>{
+                if frame.len>buffer.len()||!matches!(frame.key,0|1) {return Err(video_reply_error());}
+                buffer.truncate(frame.len);
+                let mut packet=checked_video_packet(buffer,frame.key!=0,frame.pts,frame.codec)?;
+                packet.reference=video_poll::checked_reference(frame.reference_flags,frame.reserved,
+                    frame.required_predecessor_pts,packet.key,packet.pts)?;
+                Ok(Some(packet))
+            }
+            YD_ERR_EMPTY=>Ok(None),
+            _=>Err(video_reply_error()),
+        }
+    }
+
+    fn poll_encoded_native_v2(&self,conn:i32,timeout:Duration)->Result<Option<VideoPacket>,ApiError> {
         let mut buffer = vec![0u8; 8 << 20];
         let mut frame = RawFrame {
             len: 0,
             key: 0,
             pts: 0,
         };
+        let mut codec = 0u32;
         let rc = unsafe {
-            yd_engine_poll(
+            yd_engine_poll_v2(
                 conn,
                 buffer.as_mut_ptr(),
                 buffer.len(),
                 &mut frame,
+                &mut codec,
                 timeout.as_millis() as u64,
             )
         };
         match rc {
             YD_OK => {
+                if frame.len > buffer.len() || !matches!(frame.key,0|1) { return Err(video_reply_error()); }
                 buffer.truncate(frame.len);
-                Ok(Some((buffer, frame.key != 0, frame.pts)))
+                checked_video_packet(buffer,frame.key!=0,frame.pts,codec).map(Some)
             }
             YD_ERR_EMPTY => Ok(None),
             other => {
@@ -652,6 +836,15 @@ impl EngineBackend {
             return result.map(|_| ());
         }
         check(unsafe { yd_engine_video_ack_strict(conn, pts) })
+    }
+
+    pub(crate) fn ack_video_v2(&self, conn: i32, pts: i64) -> Result<bool, ApiError> {
+        if let Some(result)=rpc::call("ack_video_v2",json!({"conn":conn,"pts":pts})) {
+            return result.and_then(|reply|reply.value.as_bool().ok_or_else(||ApiError::new(503,codes::DESK_ENGINE,"invalid ACK outcome")));
+        }
+        match unsafe { yd_engine_video_ack_v2(conn,pts) } {
+            0=>Ok(true),1=>Ok(false),status=>{check(status)?;Err(ApiError::new(503,codes::DESK_ENGINE,"invalid ACK outcome"))}
+        }
     }
 
     /// Host-ledger-authorized discard only; never a decoded ACK or client PTS API.

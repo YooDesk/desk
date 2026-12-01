@@ -69,6 +69,8 @@ def prepare():
         patch_nvenc_idr(tree)
         from patch_nvenc_reference import patch_hwcodec as patch_nvenc_reference
         patch_nvenc_reference(tree)
+        from patch_ram_keyframe import patch_hwcodec as patch_ram_keyframe
+        patch_ram_keyframe(tree)
         if sys.platform == "darwin":
             build_file = tree / "build.rs"
             text = build_file.read_text(encoding="utf-8")

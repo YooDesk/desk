@@ -1,13 +1,14 @@
 import { carrierDecoder, ResumableCarrier } from './resume.js';
 import { YamuxConnection, DC_MAX_FRAME_BODY } from './yamux.js';
 
-export function resumableMux({ onCarrierLost, onClose } = {}) {
+export function resumableMux({ onCarrierLost, onClose,
+  now = () => performance.now(), setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   let active;
   let generation = 0;
   const carrier = new ResumableCarrier((bytes) => mux.feed(bytes), () => mux.resumeWrites());
   const mux = new YamuxConnection(
     (frame) => carrier.write(frame, frame[1] === 0 && frame[3] === 0 ? 16384 : 0),
-    { maxFrameBody: DC_MAX_FRAME_BODY, autoConsume: false, maxStreams: 256, maxSendQueue: 262144 },
+    { maxFrameBody: DC_MAX_FRAME_BODY, autoConsume: false, maxStreams: 256, maxSendQueue: 262144, acknowledgedUploads: true },
   );
   mux.onClose = () => {
     carrier.close();
@@ -15,7 +16,7 @@ export function resumableMux({ onCarrierLost, onClose } = {}) {
     onClose?.();
   };
 
-  function activate(next, channel) {
+  function activate(next, channel, {roundTripMs = 0} = {}) {
     const isOpen = () => channel.readyState === 1 || channel.readyState === 'open';
     if (mux.closed || !Number.isSafeInteger(next) || next <= generation || !isOpen())
       throw new TypeError('invalid carrier activation');
@@ -25,6 +26,7 @@ export function resumableMux({ onCarrierLost, onClose } = {}) {
     active?.dispose();
     generation = next;
     let sampler;
+    let stallTimer;
     const link = carrier.attach((frame) => {
       if (!isOpen()) return false;
       if (channel.bufferedAmount + frame.length > 65536) {
@@ -52,15 +54,16 @@ export function resumableMux({ onCarrierLost, onClose } = {}) {
         mux._close();
       }
     };
-    const lost = () => {
+    const lost = (reason) => {
       if (active !== attachment) return;
       active = undefined;
       attachment.dispose();
-      onCarrierLost?.(next);
+      onCarrierLost?.(next, reason === 'ack-stalled' ? 'ack-stalled' : 'carrier-closed');
     };
     const listeners = { message, bufferedamountlow: sample, close: lost, error: lost };
     const attachment = {
       dispose() {
+        clearTimer(stallTimer);
         link.detach();
         clearTimeout(sampler);
         for (const [event, listener] of Object.entries(listeners))
@@ -71,6 +74,24 @@ export function resumableMux({ onCarrierLost, onClose } = {}) {
     active = attachment;
     for (const [event, listener] of Object.entries(listeners)) channel.addEventListener(event, listener);
     link.flush();
+    if (isRTC && typeof onCarrierLost === 'function') {
+      // ICE can leave a blackholed DataChannel open for tens of seconds.
+      // Watch actual sent bytes, never local queues or idle time. Only retire
+      // this carrier: the logical mux and its once-only replay ledger survive.
+      const deadline = Math.max(3000, Math.min(60000, roundTripMs * 4));
+      let acknowledged = link.progress().acknowledged, waitingSince = null;
+      const check = () => {
+        if (active !== attachment) return;
+        const progress = link.progress(), time = now();
+        if (progress.acknowledged !== acknowledged || progress.sent <= progress.acknowledged) {
+          acknowledged = progress.acknowledged;
+          waitingSince = progress.sent > acknowledged ? time : null;
+        } else if (waitingSince === null) waitingSince = time;
+        if (waitingSince !== null && time - waitingSince >= deadline) { lost('ack-stalled'); return; }
+        stallTimer = setTimer(check, 250);
+      };
+      stallTimer = setTimer(check, 250);
+    }
     return receive;
   }
 
@@ -83,6 +104,7 @@ export function resumableMux({ onCarrierLost, onClose } = {}) {
     new DataView(preface.buffer).setBigUint64(4, BigInt(next));
     return new Promise((resolve, reject) => {
       let matched = 0;
+      const sentAt = now();
       const cleanup = () => {
         signal.removeEventListener('abort', abort);
         channel.removeEventListener('message', message);
@@ -112,7 +134,7 @@ export function resumableMux({ onCarrierLost, onClose } = {}) {
         if (matched !== preface.length) return;
         cleanup();
         try {
-          const receive = activate(next, channel);
+          const receive = activate(next, channel, {roundTripMs: Math.max(0, now() - sentAt)});
           receive(bytes.subarray(count));
           resolve();
         } catch (error) {

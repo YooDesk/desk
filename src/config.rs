@@ -45,9 +45,20 @@ pub struct Config {
     /// 单会话目标码率（bit/s）。
     #[serde(default = "default_bitrate")]
     pub bitrate_bps: u32,
+    /// Operator-owned shared encoder policy v1: 0 conservative, 1 controlled references.
+    /// Omitted when default so older strict plugin configs remain compatible.
+    #[serde(default, skip_serializing_if = "default_video_policy", deserialize_with = "read_video_policy")]
+    pub video_reference_policy_v1: u32,
     /// 同时进行的 desk 会话上限。
     #[serde(default = "default_max_sessions")]
     pub max_sessions: usize,
+}
+
+fn default_video_policy(mode: &u32) -> bool { *mode == 0 }
+fn read_video_policy<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<u32,D::Error> {
+    let mode=u32::deserialize(deserializer)?;
+    if mode>1 {return Err(serde::de::Error::custom("video_reference_policy_v1 must be 0 or 1"));}
+    Ok(mode)
 }
 
 fn default_fps() -> u32 {
@@ -188,6 +199,9 @@ impl Config {
                 "admin and public listener ports must differ".into(),
             ));
         }
+        if self.video_reference_policy_v1>1 {
+            return Err(ConfigError::Invalid("video_reference_policy_v1 must be 0 or 1".into()));
+        }
         if self.max_sessions == 0 {
             return Err(ConfigError::Invalid("max_sessions must be > 0".into()));
         }
@@ -243,6 +257,23 @@ pub(crate) mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    #[test]
+    fn reference_policy_defaults_serialize_compatibly_and_invalid_values_reject() {
+        let config=test_config();
+        let mut value=serde_json::to_value(&config).unwrap();
+        assert!(value.get("video_reference_policy_v1").is_none());
+        assert_eq!(serde_json::from_value::<Config>(value.clone()).unwrap().video_reference_policy_v1,0);
+        for mode in [0,1] {
+            value["video_reference_policy_v1"]=serde_json::json!(mode);
+            assert_eq!(serde_json::from_value::<Config>(value.clone()).unwrap().video_reference_policy_v1,mode);
+        }
+        for bad in [serde_json::json!(2),serde_json::json!(-1),serde_json::json!(1.0),
+            serde_json::json!(true),serde_json::json!("1"),serde_json::Value::Null] {
+            value["video_reference_policy_v1"]=bad;
+            assert!(serde_json::from_value::<Config>(value.clone()).is_err());
+        }
+    }
+
     pub(crate) fn test_config() -> Config {
         Config {
             connection_profiles_file: String::new(),
@@ -258,6 +289,7 @@ pub(crate) mod tests {
             default_display: None,
             fps: 20,
             bitrate_bps: 4_000_000,
+            video_reference_policy_v1: 0,
             max_sessions: 4,
         }
     }

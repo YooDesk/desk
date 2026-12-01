@@ -3,6 +3,16 @@
 把 RustDesk 的端侧能力（桌面采集、H.264 编码、输入注入、光标、音频、隐私屏）
 封装成一个小而稳定的 C ABI，供 `web-service` 通过自己的 HTTP/WS 协议暴露。
 
+内部 AV1 显式参考候选尚未启用生产调度。只有首帧前显式配置的编码器
+可提供 PTS 绑定的 `EncodedReferenceMetadata`，默认/未知输出仍保留可靠传输；
+数据来自受控参考状态与实际输出 key/PTS，不直接等同于 libaom DROPPABLE 位。
+共享消息已有私有弱引用旁路，按同一个消息对象和源 PTS 查询，淘汰或失效时返回未知；
+它不写入 protobuf，也不持有视频载荷。bridge 已加入逐连接 PTS 映射与失效处理，
+已增加可选的 [poll v3 C ABI 出口](docs/poll-v3.md)，旧接口不变；worker 已支持按代次协商与严格读取，
+Host 媒体账本已接入消息身份和当前源链校验；生产参考调度仍未启用，
+真实跨进程 worker 与完整平台/弱网矩阵仍待验收。
+协议出口、共享调度和码率/质量代价仍待验收，详见[交接记录](../docs/video-network-handoff.md)。
+
 Linux服务优先目标用户X11根窗口实抓（包括Wayland会话的Xwayland），排除全黑帧；
 否则逐CRTC实抓通过才启DRM-only root helper，余下走用户RemoteDesktop+ScreenCast Portal。
 uinput服务独立普通用户子进程，不与Portal共享状态。DRM模式不启动Portal采集会话。
@@ -79,6 +89,14 @@ Linux X11 的系统库/会话环境配置见 `docs/operations/web-service-runtim
 丢失参考链通过 `yd_engine_video_refresh(conn)` 请求完整新 IDR；两侧 ABI 必须同步构建。
 原生压缩光标在桥内解压为网页契约的 RGBA8。不要把发送成功当解码确认，
 也不要重放陈旧 IDR 后跳接缺少参考帧的 delta。
+
+内部 V2 使用新增 `yd_engine_video_ack_v2(conn, pts)`：返回 0 表示真实解码确认，
+1 表示一次性消费 SDK reset 退役的 fetched PTS，负值表示拒绝。退役路径在同一
+缓存锁内核实，最多保留 64 项，不更新解码/QoS/延迟统计、不释放新窗口额度；
+主机仍须先校验本 WS 的精确 PTS 账本。原有 ACK/strict ABI 语义保持不变。
+
+按用户要求维持每显示器共享视频服务：慢观众出现时，由 RustDesk QoS 逐步
+调低共享码率与帧率，所有观众一起调整，恢复后回升；不提供独立编码模式。
 RustDesk复用光标发送CursorId，桥通过上游`cursor_data_message`还原完整形状和热点；
 该消息仍更新每会话的最近光标，重放不会停在旧拖拽/文本光标，不增加另一套形状缓存。
 

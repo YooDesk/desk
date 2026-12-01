@@ -328,6 +328,8 @@
     if (state.csrf && method !== 'GET' && url !== access + '/login/') {
       var id = requestId();
       var expectedInstance = state.accessInstance;
+      var inputWrite = method === 'POST' && state.sessionId &&
+        url === api + '/sessions/' + state.sessionId + '/input/';
       var write = async function () {
         var refresh = async function () {
           var timeout = AbortSignal.timeout(15000);
@@ -338,7 +340,13 @@
           }
           state.csrf = info.csrf_token;
         };
-        await refresh();
+        if (inputWrite && expectedInstance) {
+          if (signal) { signal.throwIfAborted(); }
+          if (state.accessInstance !== expectedInstance) {
+            throw new DOMException('访问会话已变更，旧操作已取消', 'AbortError');
+          }
+          // 输入POST本身校验实例与CSRF，不再为每批输入额外等待一次GET。
+        } else { await refresh(); }
         var result;
         try { result = await rawRequest(method, url, body, signal, id, expectedInstance, binaryResponse, uploadId); }
         catch (error) {
@@ -397,6 +405,10 @@
   }
   function rawRequest(method, url, body, signal, id, instance, binaryResponse, uploadId) {
     var init = { method: method, headers: headers(), credentials: 'same-origin' };
+    // Local SDK routing hint; fetch ignores it and it adds no wire header or permission.
+    if (uploadId !== undefined || (body && typeof body.action === 'string' && body.action.indexOf('files.') === 0)) {
+      init.raccessLane = 'bulk';
+    }
     if (binaryResponse) { init.headers.Accept = 'application/octet-stream'; }
     if (id) { init.headers['X-Request-ID'] = id; }
     if (method !== 'GET' && url !== access + '/login/' && (instance || state.accessInstance)) {
@@ -499,11 +511,22 @@
   }
 
   // 按服务端能力裁剪 UI：不支持的控件隐藏，而不是点了才报错。
+  function videoReopenSupported(data) {
+    var features = data && data.supported_features;
+    return Array.isArray(features) && features.length <= 128 && features.every(function (feature) {
+      return typeof feature === 'string' && feature.length >= 1 && feature.length <= 256 &&
+        Array.from(feature).length <= 128;
+    }) && features.includes('desk.video.stream.reopen');
+  }
+
   function applyCapabilities(data) {
+    state.mediaReopenSupported = videoReopenSupported(data);
+    state.codecReductionSupported = (data.supported_features || []).includes('desk.video.codecs.reduce');
     state.capabilities = data.capabilities || null;
     var caps = state.capabilities || {};
     var __diag = window.__yoodeskDesk = window.__yoodeskDesk || {};
     __diag.capabilities = caps;
+    __diag.mediaReopenSupported = state.mediaReopenSupported;
     extensions.applyCapabilities(caps);
     el('chat').hidden = !caps.chat;
     updateReadonlyControl();
@@ -543,6 +566,7 @@
   var connectionController = null;
   var mediaRecoveryController = null;
   var mediaDisabled = false;
+  var mediaUpgradeAttempted = false;
   var reconnectTimer;
   var retryDelay = 500;
   var restartAt = 0;
@@ -740,26 +764,53 @@
       }
     }
   }
+  async function supportedDecoderFormats() {
+    var support = window.VideoDecoder && window.VideoDecoder.isConfigSupported;
+    if (!support || ['dependency2', 'dependency2-expiry2000'].indexOf(new URLSearchParams(location.search).get('media_profile')) < 0) { return null; }
+    var timer;
+    try {
+      return await Promise.race([
+        Promise.all([['av1', 'av01.0.08M.08'], ['hevc', 'hev1.1.6.L120.B0'], ['h264', 'avc1.42E01F']].map(async function (candidate) {
+          try { return (await support.call(window.VideoDecoder, {codec: candidate[1]})).supported ? candidate[0] : null; }
+          catch (_) { return null; }
+        })).then(function (formats) { return formats.filter(Boolean); }),
+        new Promise(function (resolve) { timer = setTimeout(function () { resolve(null); }, 2000); })
+      ]);
+    } finally { clearTimeout(timer); }
+  }
+
   async function createSession(generation, signal) {
     updateReadonlyControl();
     var options = { read_only: !state.controlAllowed || !(state.capabilities.pointer || state.capabilities.keyboard) };
     var displayId = el('display').value;
     if (displayId) { options.display_id = displayId; }
+    var codecs = await supportedDecoderFormats();
+    if (codecs && !codecs.length) { throw new Error('浏览器没有可用的视频解码器'); }
+    if (codecs && codecs.length) { options.video_codecs = codecs; }
+    if (!connectionWanted || generation !== connectionGeneration || signal.aborted) {
+      throw new DOMException('连接已取消', 'AbortError');
+    }
+    var videoFeatures = codecs ? codecs.map(function (codec) { return {h264: 'h264s', hevc: 'h265s', av1: 'av1s'}[codec]; }) : ['h264s'];
     // 创建请求收到响应后检查代次，晚到的新资源也必须关闭。
     var info = await request('POST', api + '/sessions/', {
       protocol_version: 2, target_id: 'local', options: options,
-      client_features: ['h264s', 'mouse', 'keyboard']
+      client_features: videoFeatures.concat(['mouse', 'keyboard'])
     }, AbortSignal.timeout(15000));
     if (!connectionWanted || generation !== connectionGeneration || signal.aborted) {
       await deleteSession(info.business_session_id);
       throw new DOMException('连接已取消', 'AbortError');
     }
     state.sessionId = info.business_session_id;
+    state.softwareDecoderCodecs = Object.create(null);
+    state.decoderFormats = codecs || ['h264'];
+    state.failedDecoderFormats = Object.create(null);
+    state.decoderFailureBursts = Object.create(null);
     state.inputController = new AbortController();
     state.frameWidth = 0;
     state.frameHeight = 0;
     var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
     diagnostic.sessionId = state.sessionId;
+    diagnostic.sessionCreations = (diagnostic.sessionCreations || 0) + 1;
     diagnostic.readOnly = state.readonly;
     diagnostic.modePending = false;
     // 事件/心跳与视频写入分开；均使用同一访问实例的单次票据。
@@ -830,12 +881,24 @@
     var ticket = await request('POST', api + '/sessions/' + state.sessionId + '/stream-tickets/', {channel: 'stream', protocols: ['h264s']}, signal);
     ensureGeneration(generation);
     var protocols = ['raccess.business.v2', 'raccess.ticket.' + ticket.ticket];
-    if (!reliableOnly && !mediaDisabled && WebSocket.mediaAvailable === true) { protocols.unshift('raccess.media-ws.v1'); }
+    if (!reliableOnly && !mediaDisabled && WebSocket.mediaAvailable === true) {
+      protocols.unshift(WebSocket.mediaVersion === 2 || ['dependency2', 'dependency2-expiry2000'].indexOf(new URLSearchParams(location.search).get('media_profile')) >= 0 ? 'raccess.media-ws.v2' : 'raccess.media-ws.v1');
+      if (protocols[0] === 'raccess.media-ws.v2' && WebSocket.mediaResetFence === 1) {
+        protocols.push('raccess.media-reset-fence.v1');
+      }
+    }
     var ws = new WebSocket(new URL(url, window.__yoodeskViewer?.origin ?? location.origin).toString().replace(/^http/, 'ws'), protocols);
     var opened = false;
     state.stream = ws;
     state.waitingKey = true;
     ws.binaryType = 'arraybuffer';
+    ws.addEventListener('mediafence', function (event) {
+      if (state.stream === ws && generation === connectionGeneration) {
+        state.videoRecovering = true;
+        resetDecoder();
+        event.preventDefault();
+      }
+    });
     ws.addEventListener('mediareset', function () {
       if (state.stream === ws && generation === connectionGeneration) {
         var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
@@ -911,32 +974,88 @@
     }
   }
 
-  function recoverMediaStream(url, generation) {
+  function retireMediaStream(stream, signal) {
+    if (!stream || stream.readyState === WebSocket.CLOSED) { return Promise.resolve(); }
+    return new Promise(function (resolve, reject) {
+      function cleanup() {
+        stream.removeEventListener('close', closed);
+        signal.removeEventListener('abort', cancelled);
+      }
+      function closed() { cleanup(); resolve(); }
+      function cancelled() { cleanup(); reject(signal.reason); }
+      stream.addEventListener('close', closed, {once: true});
+      signal.addEventListener('abort', cancelled, {once: true});
+      if (signal.aborted) { cancelled(); return; }
+      try {
+        if (typeof stream.abort === 'function') { stream.abort(); }
+        else { stream.close(); }
+      } catch (error) { cleanup(); reject(error); }
+    });
+  }
+
+  function maybeUpgradeMediaStream() {
+    if (!connectionWanted || !state.mediaReopenSupported || mediaDisabled || mediaUpgradeAttempted || mediaRecoveryController ||
+        !state.stream || state.stream.media || state.stream.readyState !== WebSocket.OPEN ||
+        typeof state.stream.abort !== 'function' ||
+        WebSocket.mediaAvailable !== true) { return; }
+    recoverMediaStream(state.stream.url, connectionGeneration, true);
+  }
+
+  function recoverMediaStream(url, generation, preferMedia) {
     if (mediaRecoveryController || !connectionWanted || generation !== connectionGeneration) { return; }
     var controller = mediaRecoveryController = new AbortController();
     var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
-    diagnostic.mediaFallbacks = (diagnostic.mediaFallbacks || 0) + 1;
-    mediaDisabled = true;
+    if (preferMedia) {
+      mediaUpgradeAttempted = true;
+      diagnostic.mediaUpgradeAttempts = (diagnostic.mediaUpgradeAttempts || 0) + 1;
+    } else {
+      diagnostic.mediaFallbacks = (diagnostic.mediaFallbacks || 0) + 1;
+      mediaDisabled = true;
+    }
     var deadline = setTimeout(function () { controller.abort(); }, 4500);
+    var previous = state.stream;
+    var business = state.sessionId;
     state.stream = null;
     state.videoRecovering = true;
     resetDecoder();
-    openStream(url, generation, controller.signal, true).catch(function () {
+    function failed() {
       if (!controller.signal.aborted && generation === connectionGeneration) { restartConnection(true, 'media_fallback_failed'); }
       else if (generation === connectionGeneration && connectionWanted) { restartConnection(true, 'media_fallback_timeout'); }
+    }
+    var retired = preferMedia ? retireMediaStream(previous, controller.signal) : Promise.resolve();
+    retired.then(function () {
+      controller.signal.throwIfAborted();
+      ensureGeneration(generation);
+      return openStream(url, generation, controller.signal, !preferMedia);
+    }).then(function () {
+      if (preferMedia && generation === connectionGeneration && state.stream?.media) {
+        diagnostic.mediaUpgrades = (diagnostic.mediaUpgrades || 0) + 1;
+        diagnostic.mediaUpgradePreservedBusiness = state.sessionId === business;
+      }
+    }).catch(function (error) {
+      if (preferMedia && !controller.signal.aborted && generation === connectionGeneration && connectionWanted &&
+          error.status !== 401 && error.status !== 403) {
+        mediaDisabled = true;
+        diagnostic.mediaFallbacks = (diagnostic.mediaFallbacks || 0) + 1;
+        var stream = state.stream; state.stream = null;
+        if (stream) { stream.close(); }
+        return openStream(url, generation, controller.signal, true).catch(failed);
+      }
+      failed();
     }).finally(function () {
       clearTimeout(deadline);
       if (mediaRecoveryController === controller) { mediaRecoveryController = null; }
     });
   }
 
-  // protobuf 最小解码：只读取 Message.video_frame -> h264s.frames[0].{data,key,pts}。
+  // protobuf 编码字段保留实际格式；不按字节前缀猜成 H.264。
   function readVarint(bytes, offset) {
     var result = 0, shift = 0, byte;
     do {
       if (offset >= bytes.length) { throw new Error('varint overflow'); }
       byte = bytes[offset++];
       result += (byte & 0x7f) * Math.pow(2, shift);
+      if (!Number.isSafeInteger(result) || shift >= 49 && byte & 0x80) { throw new Error('varint overflow'); }
       shift += 7;
     } while (byte & 0x80);
     return [result, offset];
@@ -948,10 +1067,17 @@
       var pair = readVarint(bytes, offset);
       tag = pair[0]; offset = pair[1];
       var field = Math.floor(tag / 8), wire = tag & 7;
+      if (field < 1 || field > 536870911) { throw new Error('invalid protobuf field'); }
       if (wire === 0) { var value = readVarint(bytes, offset); offset = value[1]; out.push([field, 0, value[0]]); }
-      else if (wire === 2) { var len = readVarint(bytes, offset); offset = len[1]; out.push([field, 2, bytes.subarray(offset, offset + len[0])]); offset += len[0]; }
-      else if (wire === 1) { offset += 8; }
-      else if (wire === 5) { offset += 4; }
+      else if (wire === 2) {
+        var len = readVarint(bytes, offset); offset = len[1];
+        if (len[0] > bytes.length - offset) { throw new Error('truncated protobuf field'); }
+        out.push([field, 2, bytes.subarray(offset, offset + len[0])]); offset += len[0];
+      }
+      else if (wire === 1 || wire === 5) {
+        offset += wire === 1 ? 8 : 4;
+        if (offset > bytes.length) { throw new Error('truncated protobuf field'); }
+      }
       else { throw new Error('unsupported wire type ' + wire); }
     }
     return out;
@@ -975,18 +1101,21 @@
   }
 
   function decodeVideoFrame(video) {
-    // VideoFrame.h264s = 10；EncodedVideoFrames.frames = 1（repeated）。
-    // 一条消息里可能有多个 EncodedVideoFrame（SPS/PPS 与 IDR 分开），必须全部拼接；
-    // 只取第一段会丢掉参数集，WebCodecs 就会静默不出帧。
-    var h264 = null;
+    // Repeated records may split one picture's parameter sets and payload.
+    // The host separates distinct pictures before assigning fetch/ACK identities.
+    var encoded = null, format = null;
+    var formats = {6: 'vp9', 10: 'h264', 11: 'hevc', 12: 'vp8', 13: 'av1'};
     fields(video).forEach(function (entry) {
-      if (entry[0] === 10 && entry[1] === 2) { h264 = entry[2]; }
+      if (formats[entry[0]] && entry[1] === 2) {
+        if (encoded) { throw new Error('ambiguous video format'); }
+        encoded = entry[2]; format = formats[entry[0]];
+      }
     });
-    if (!h264) { return null; }
+    if (!encoded || !['h264', 'hevc', 'av1'].includes(format)) { return null; }
     var chunks = [];
     var key = false;
-    var pts = 0;
-    fields(h264).forEach(function (entry) {
+    var pts = null;
+    fields(encoded).forEach(function (entry) {
       if (entry[0] !== 1 || entry[1] !== 2) { return; }
       var data = null;
       var frameKey = false;
@@ -996,10 +1125,11 @@
         else if (inner[0] === 2 && inner[1] === 0) { frameKey = inner[2] !== 0; }
         else if (inner[0] === 3 && inner[1] === 0) { framePts = inner[2] || 0; }
       });
-      if (data) {
+      if (data && data.length) {
+        if (pts !== null && pts !== framePts) { throw new Error('multiple video pictures require separate messages'); }
         chunks.push(data);
         key = key || frameKey;
-        pts = Math.max(pts, framePts);
+        pts = framePts;
       }
     });
     if (chunks.length === 0) { return null; }
@@ -1010,14 +1140,14 @@
       merged.set(chunk, offset);
       offset += chunk.length;
     });
-    var sps = findSps(merged);
-    var geometry = sps ? dimensionsFromSps(sps) : null;
+    var config = videoConfig(merged, format);
     return {
+      format: format,
       data: merged,
       key: key,
       pts: pts,
-      width: geometry ? geometry[0] : 0,
-      height: geometry ? geometry[1] : 0,
+      width: config ? config.width : 0,
+      height: config ? config.height : 0,
     };
   }
 
@@ -1237,6 +1367,159 @@
     return null;
   }
 
+  function videoBits(bytes) {
+    var position = 0;
+    return {
+      read: function (count) {
+        if (count < 0 || count > 32 || position + count > bytes.length * 8) { throw new Error('truncated video header'); }
+        var value = 0;
+        for (var i = 0; i < count; i += 1, position += 1) {
+          value = value * 2 + ((bytes[position >> 3] >> (7 - (position & 7))) & 1);
+        }
+        return value;
+      },
+      skip: function (count) {
+        if (count < 0 || position + count > bytes.length * 8) { throw new Error('truncated video header'); }
+        position += count;
+      },
+      ue: function () {
+        var zeros = 0;
+        while (this.read(1) === 0) { if (++zeros > 31) { throw new Error('video header integer overflow'); } }
+        return Math.pow(2, zeros) - 1 + this.read(zeros);
+      }
+    };
+  }
+
+  function hevcConfig(data) {
+    try {
+      var sps = null;
+      for (var i = 0; i + 4 < data.length; i += 1) {
+        var prefix = data[i] === 0 && data[i + 1] === 0 ?
+          (data[i + 2] === 1 ? 3 : data[i + 2] === 0 && data[i + 3] === 1 ? 4 : 0) : 0;
+        if (!prefix) { continue; }
+        var start = i + prefix;
+        if (((data[start] >> 1) & 63) !== 33) { continue; }
+        var end = data.length;
+        for (var j = start + 2; j + 2 < data.length; j += 1) {
+          if (data[j] === 0 && data[j + 1] === 0 &&
+              (data[j + 2] === 1 || data[j + 2] === 0 && data[j + 3] === 1)) { end = j; break; }
+        }
+        if (data[start] & 128 || !(data[start + 1] & 7)) { return null; }
+        sps = data.subarray(start + 2, end); break;
+      }
+      if (!sps) { return null; }
+      var rbsp = [];
+      for (var k = 0; k < sps.length; k += 1) {
+        if (k >= 2 && sps[k] === 3 && sps[k - 1] === 0 && sps[k - 2] === 0) { continue; }
+        rbsp.push(sps[k]);
+      }
+      var bits = videoBits(rbsp); bits.skip(4);
+      var layers = bits.read(3); bits.skip(1);
+      var profile = bits.read(8), compatibility = bits.read(32), reversed = 0;
+      for (var n = 0; n < 32; n += 1) { reversed = reversed * 2 + (compatibility & 1); compatibility = Math.floor(compatibility / 2); }
+      var constraints = [];
+      for (var c = 0; c < 6; c += 1) { constraints.push(bits.read(8)); }
+      var level = bits.read(8), profiles = [], levels = [];
+      for (var l = 0; l < layers; l += 1) { profiles.push(bits.read(1)); levels.push(bits.read(1)); }
+      if (layers) { bits.skip((8 - layers) * 2); }
+      for (var sub = 0; sub < layers; sub += 1) { if (profiles[sub]) { bits.skip(88); } if (levels[sub]) { bits.skip(8); } }
+      bits.ue(); var chroma = bits.ue(), separate = chroma === 3 ? bits.read(1) : 0;
+      if (chroma > 3) { return null; }
+      var width = bits.ue(), height = bits.ue();
+      if (bits.read(1)) {
+        var x = !separate && (chroma === 1 || chroma === 2) ? 2 : 1;
+        var y = !separate && chroma === 1 ? 2 : 1;
+        width -= x * (bits.ue() + bits.ue()); height -= y * (bits.ue() + bits.ue());
+      }
+      if (width <= 0 || height <= 0 || width > 16384 || height > 16384) { return null; }
+      while (constraints.length && constraints[constraints.length - 1] === 0) { constraints.pop(); }
+      var suffix = constraints.map(function (v) { return ('0' + v.toString(16)).slice(-2).toUpperCase(); });
+      return {codec: 'hev1.' + ['', 'A', 'B', 'C'][profile >> 6] + (profile & 31) + '.' +
+        reversed.toString(16).toUpperCase() + '.' + (profile & 32 ? 'H' : 'L') + level +
+        (suffix.length ? '.' + suffix.join('.') : ''), width: width, height: height};
+    } catch (_) { return null; }
+  }
+
+  function av1Config(data) {
+    try {
+      var offset = 0;
+      while (offset < data.length) {
+        var header = data[offset++];
+        if (header & 129) { return null; }
+        var type = (header >> 3) & 15;
+        if (header & 4) { if (offset >= data.length || data[offset++] & 7) { return null; } }
+        var size = data.length - offset;
+        if (header & 2) {
+          size = 0; var shift = 0, byte;
+          do {
+            if (offset >= data.length || shift >= 56) { return null; }
+            byte = data[offset++]; size += (byte & 127) * Math.pow(2, shift); shift += 7;
+          } while (byte & 128);
+        }
+        if (!Number.isSafeInteger(size) || size > data.length - offset) { return null; }
+        if (type !== 1) { offset += size; continue; }
+        var bits = videoBits(data.subarray(offset, offset + size));
+        var profile = bits.read(3); bits.skip(1); var reduced = bits.read(1);
+        if (profile > 2) { return null; }
+        var level, tier = 0, model = false, delayLength = 0;
+        if (reduced) { level = bits.read(5); }
+        else {
+          if (bits.read(1)) {
+            bits.skip(64); if (bits.read(1)) { bits.ue(); }
+            model = bits.read(1) !== 0;
+            if (model) { delayLength = bits.read(5) + 1; bits.skip(42); }
+          }
+          var initialDelay = bits.read(1), points = bits.read(5) + 1;
+          for (var op = 0; op < points; op += 1) {
+            bits.skip(12); var opLevel = bits.read(5), opTier = opLevel > 7 ? bits.read(1) : 0;
+            if (op === 0) { level = opLevel; tier = opTier; }
+            if (model && bits.read(1)) { bits.skip(delayLength * 2 + 1); }
+            if (initialDelay && bits.read(1)) { bits.skip(4); }
+          }
+        }
+        var widthBits = bits.read(4) + 1, heightBits = bits.read(4) + 1;
+        var width = bits.read(widthBits) + 1, height = bits.read(heightBits) + 1;
+        if (!reduced && bits.read(1)) { bits.skip(7); }
+        bits.skip(3);
+        if (!reduced) {
+          bits.skip(4); var orderHint = bits.read(1); if (orderHint) { bits.skip(2); }
+          var screen = bits.read(1) ? 2 : bits.read(1);
+          if (screen > 0) { if (!bits.read(1)) { bits.skip(1); } }
+          if (orderHint) { bits.skip(3); }
+        }
+        bits.skip(3);
+        var highDepth = bits.read(1), depth = highDepth ? 10 : 8;
+        if (profile === 2 && highDepth) { depth = bits.read(1) ? 12 : 10; }
+        if (width > 16384 || height > 16384) { return null; }
+        var monochrome = profile === 1 ? 0 : bits.read(1);
+        var primaries = 2, transfer = 2, matrix = 2;
+        if (bits.read(1)) { primaries = bits.read(8); transfer = bits.read(8); matrix = bits.read(8); }
+        var fullRange = !monochrome && primaries === 1 && transfer === 13 && matrix === 0 ? true : bits.read(1) !== 0;
+        var colorSpace = {};
+        var colorPrimaries = {1: 'bt709', 5: 'bt470bg', 6: 'smpte170m', 9: 'bt2020', 12: 'smpte432'};
+        var colorTransfers = {1: 'bt709', 6: 'smpte170m', 8: 'linear', 13: 'iec61966-2-1', 16: 'pq', 18: 'hlg'};
+        var colorMatrices = {0: 'rgb', 1: 'bt709', 5: 'bt470bg', 6: 'smpte170m', 9: 'bt2020-ncl'};
+        if (colorPrimaries[primaries]) { colorSpace.primaries = colorPrimaries[primaries]; }
+        if (colorTransfers[transfer]) { colorSpace.transfer = colorTransfers[transfer]; }
+        if (colorMatrices[matrix]) { colorSpace.matrix = colorMatrices[matrix]; }
+        if (Object.keys(colorSpace).length) { colorSpace.fullRange = fullRange; } else { colorSpace = undefined; }
+        return {codec: 'av01.' + profile + '.' + ('0' + level).slice(-2) + (tier ? 'H' : 'M') + '.' +
+          ('0' + depth).slice(-2), width: width, height: height, colorSpace: colorSpace};
+      }
+    } catch (_) { return null; }
+    return null;
+  }
+
+  function videoConfig(data, format) {
+    if (format === 'hevc') { return hevcConfig(data); }
+    if (format === 'av1') { return av1Config(data); }
+    if (format !== 'h264') { return null; }
+    var sps = findSps(data), codec = codecStringFromSps(sps);
+    if (!codec) { return null; }
+    var geometry = dimensionsFromSps(sps);
+    return {codec: codec, width: geometry ? geometry[0] : 0, height: geometry ? geometry[1] : 0};
+  }
+
   // 输出间隔只描述解码节奏；静止画面没有输出不代表网络卡顿。
   var videoOutputGaps = [];
   var lastVideoOutputAt = null;
@@ -1257,11 +1540,17 @@
     };
   }
 
-  function ensureDecoder(width, height, firstFrame) {
-    var codec = firstFrame ? codecStringFromSps(findSps(firstFrame)) : null;
+  function ensureDecoder(width, height, firstFrame, format) {
+    format = format || 'h264';
+    var header = firstFrame ? videoConfig(firstFrame, format) : null;
+    var codec = header ? header.codec : null;
+    var colorKey = header && header.colorSpace ? JSON.stringify(header.colorSpace) : '';
+    if (state.decoder && state.decoderFormat !== format && !codec) { return null; }
     if (!codec && !state.decoder) { return null; }
     if (state.decoder && state.frameWidth === width && state.frameHeight === height &&
-        (!codec || state.decoderCodec === codec)) { return state.decoder; }
+        state.decoderFormat === format && (!codec || (state.decoderCodec === codec && (state.decoderColorSpace || '') === colorKey))) { return state.decoder; }
+    // A new decoder needs a sequence header even when an old instance exists.
+    if (!codec) { return null; }
     resetDecoder();
     state.frameWidth = width;
     state.frameHeight = height;
@@ -1269,20 +1558,34 @@
     canvas.height = height;
     fitStage();
     var support = window.VideoDecoder && window.VideoDecoder.isConfigSupported;
-    if (!support) { say('浏览器不支持 WebCodecs H.264 解码', true); return null; }
-    // 不提供 `description`：WebCodecs 按 Annex B（含起始码）解析，
-    // 这正是 openh264 的输出格式，无需转换成 AVCC。
+    if (!support) { say('浏览器不支持 WebCodecs 视频解码', true); return null; }
+    // 不提供 description：H264/HEVC 使用带起始码的 Annex B，AV1 使用 OBU。
     var config = { codec: codec, optimizeForLatency: true };
+    if (header.colorSpace) { config.colorSpace = header.colorSpace; }
+    var software = !!(state.softwareDecoderCodecs && state.softwareDecoderCodecs[codec]);
+    if (software) { config.hardwareAcceleration = 'prefer-software'; }
     state.decoderCodec = codec;
+    state.decoderColorSpace = colorKey;
+    state.decoderFormat = format;
+    var generation = state.decoderGeneration;
+    var stream = state.stream;
+    function currentDecoder() {
+      return generation === state.decoderGeneration && state.stream === stream;
+    }
     var __diag = window.__yoodeskDesk = window.__yoodeskDesk || {};
     __diag.codecConfigured = codec;
+    __diag.codecSupported = null;
+    __diag.codecSupportCheckFailed = false;
     window.VideoDecoder.isConfigSupported(config).then(function (result) {
+      if (!currentDecoder()) { return; }
       var __obs = window.__yoodeskDesk = window.__yoodeskDesk || {};
       __obs.codecSupported = !!result.supported;
       if (!result.supported) { say('浏览器不支持 ' + codec + ' 解码', true); }
+    }).catch(function () {
+      if (!currentDecoder()) { return; }
+      var __obs = window.__yoodeskDesk = window.__yoodeskDesk || {};
+      __obs.codecSupportCheckFailed = true;
     });
-    var generation = state.decoderGeneration;
-    var stream = state.stream;
     state.decoder = new window.VideoDecoder({
       output: function (frame) {
         try {
@@ -1295,6 +1598,7 @@
           __obs.lastDecodedPts = pts;
           __obs.decodeMs = submitted === undefined ? null : performance.now() - submitted;
           state.stats.frames += 1;
+          if (state.decoderFailureBursts) { state.decoderFailureBursts[format] = 0; }
           recordVideoOutput(performance.now());
           ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
           if (!state.hasVideoFrame) { focusDeskKeyboard(); }
@@ -1308,10 +1612,38 @@
         } finally { frame.close(); }
       },
       error: function (error) {
+        if (!currentDecoder()) { return; }
+        if (!state.decoderFailureBursts) { state.decoderFailureBursts = Object.create(null); }
+        var failures = state.decoderFailureBursts[format] = (state.decoderFailureBursts[format] || 0) + 1;
+        // After an actual failure, ask the browser to prefer software decoding.
+        // Keep the choice across keyframe recovery, scoped to this session/codec.
+        if (!software) {
+          if (!state.softwareDecoderCodecs) { state.softwareDecoderCodecs = Object.create(null); }
+          state.softwareDecoderCodecs[codec] = true;
+        }
         var __obs = window.__yoodeskDesk = window.__yoodeskDesk || {};
         __obs.decodeErrors = (__obs.decodeErrors || 0) + 1;
         __obs.lastDecodeError = String(error && error.message);
         say('解码失败：' + error.message, true);
+        var rejected = state.failedDecoderFormats || (state.failedDecoderFormats = Object.create(null));
+        var remaining = (state.decoderFormats || []).filter(function (candidate) { return candidate !== format && !rejected[candidate]; });
+        if (software && failures >= 2 && state.codecReductionSupported && remaining.length && !rejected[format]) {
+          rejected[format] = true;
+          resetDecoder();
+          var session = state.sessionId;
+          __obs.codecReductions = (__obs.codecReductions || 0) + 1;
+          request('POST', api + '/sessions/' + session + '/endpoint/', {action: 'video.codecs', video_codecs: remaining}, AbortSignal.timeout(15000)).then(function () {
+            if (state.sessionId !== session) { return; }
+            state.decoderFormats = remaining;
+            if (state.stream === stream) { refreshVideo(); }
+          }).catch(function (failure) {
+            if (state.sessionId !== session) { return; }
+            var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
+            diagnostic.codecReductionFailed = true;
+            say('视频格式降级失败：' + failure.message, true);
+          });
+          return;
+        }
         if (generation === state.decoderGeneration) { refreshVideo(); }
       }
     });
@@ -1336,11 +1668,7 @@
       if (parsed.cursorData) { handleCursorShape(parsed.cursorData); }
       if (parsed.cursorPosition) { handleCursorPosition(parsed.cursorPosition); }
       if (!parsed.video) {
-        if (!__obs.noVideoShape) {
-          __obs.noVideoShape = Array.from(bytes.subarray(0, 24)).map(function (b) {
-            return b.toString(16).padStart(2, '0');
-          }).join('');
-        }
+        __obs.nonVideoMessages = (__obs.nonVideoMessages || 0) + 1;
         return;
       }
       frame = parsed.video;
@@ -1358,11 +1686,13 @@
     } catch (e) { say('视频消息解析失败：' + e.message, true); refreshVideo(); return; }
     if (!frame) { return; }
     state.stats.bytes += frame.data.length;
+    if (state.failedDecoderFormats && state.failedDecoderFormats[frame.format]) { return; }
     if (state.waitingKey && !frame.key) { return; }
     // 首帧才可能包含 SPS；用它配置解码器，之后复用同一实例。
     // 尺寸取自 VideoFrame 自身（SPS 里没有画布信息），不能用 canvas 的当前尺寸：
     // 那是上一次的初始化值，会让解码器停在错误的几何上。
-    var decoder = ensureDecoder(frame.width || canvas.width, frame.height || canvas.height, frame.data);
+    if (state.decoderFormat && state.decoderFormat !== frame.format && !frame.key) { refreshVideo(); return; }
+    var decoder = ensureDecoder(frame.width || canvas.width, frame.height || canvas.height, frame.data, frame.format);
     if (!decoder) { return; }
     try {
       state.waitingKey = false;
@@ -1390,6 +1720,8 @@
     if (state.decoder && state.decoder.state !== 'closed') { state.decoder.close(); }
     state.decoder = null;
     state.decoderCodec = null;
+    state.decoderColorSpace = null;
+    state.decoderFormat = null;
     state.waitingKey = true;
     state.submitted.clear();
   }
@@ -1429,6 +1761,9 @@
       if (state.events && state.events.readyState === WebSocket.OPEN) {
         state.events.send(JSON.stringify({type: 'ping', id: state.stats.ping.id}));
       }
+      // RTC capability may arrive after the reliable first picture. Reuse this
+      // heartbeat instead of delaying startup or adding a polling timer.
+      maybeUpgradeMediaStream();
     }
   }, 1000);
 
@@ -1527,7 +1862,7 @@
   window.addEventListener('pagehide', closeOnPageHide);
   window.addEventListener('pagehide', stopAccessRenewal);
   el('mode').addEventListener('change', changeViewerMode);
-  el('display').addEventListener('change', restartConnection);
+  el('display').addEventListener('change', function () { restartConnection(false, 'display_changed'); });
   // 只保存当前浏览器画布；只看模式也可用，图片不经过服务器。
   el('screenshot').addEventListener('click', function () {
     if (!state.hasVideoFrame || !state.sessionId) { say('尚未收到桌面画面，暂时无法截图', true); return; }

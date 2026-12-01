@@ -57,6 +57,7 @@ impl BusinessHub {
                 crate::desk::encode::EncoderSettings {
                     fps: config.fps,
                     bitrate_bps: config.bitrate_bps,
+                    reference_policy_v1: config.video_reference_policy_v1,
                     ..Default::default()
                 },
                 config.max_sessions,

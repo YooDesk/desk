@@ -8,10 +8,13 @@ import { openMediaSocket } from './media-socket.js';
 const turnRefreshLeadMs = 75000;
 const turnRefreshRetryMs = 5000;
 
-export async function connectResumableSession({ context, grant, prepareCarrier, policy, onProbeError, signal }) {
+export async function connectResumableSession({ context, grant, prepareCarrier, policy, onProbeError, signal,
+  initialRTCPath = 'stun' }) {
   validateContext(context);
   if (typeof prepareCarrier !== 'function' || policy?.allowWSS !== true)
     throw new TypeError('authorized WSS bootstrap required');
+  if (!['stun','turn'].includes(initialRTCPath) || (initialRTCPath === 'turn' && policy.allowTURN !== true))
+    throw new TypeError('approved initial RTC path required');
   const lifetime = new AbortController();
   let active;
   let turnRefreshTimer;
@@ -27,10 +30,15 @@ export async function connectResumableSession({ context, grant, prepareCarrier, 
   let pending;
   let recovering;
   let bound = false;
+  let leaseVersion;
   let generation = 0;
   const http = new RemoteHTTP(session.mux, context);
 
   async function switchTo(path) {
+    // Selecting the attached path is idempotent. A second WSS would compete
+    // with this session's existing relay lease. Lost carriers still redial;
+    // TURN credential replacement calls switchCarrier directly.
+    if (!pending && !outerSignal.aborted && session.attached && path === activePath) return;
     return switchCarrier(path);
   }
 
@@ -71,7 +79,7 @@ export async function connectResumableSession({ context, grant, prepareCarrier, 
         },
         signal,
         context,
-        timeoutMs: path === 'mixed' ? 35000 : undefined,
+        timeoutMs: ['turn', 'mixed'].includes(path) ? 35000 : undefined,
         async acceptCarrier(channel, selectedPair) {
           const pair = await selectedPair();
           const relayed = pair.local === 'relay' || pair.remote === 'relay';
@@ -117,10 +125,13 @@ export async function connectResumableSession({ context, grant, prepareCarrier, 
     }, delay);
   }
 
-  function recover() {
+  function recover(_generation, reason) {
     clearTimeout(turnRefreshTimer);
     active?.close();
     if (!bound || recovering || session.attached || outerSignal.aborted) return;
+    attempts.push({path: activePath, outcome: 'lost',
+      reason: reason === 'ack-stalled' ? 'ack-stalled' : 'carrier-closed'});
+    if (attempts.length > 40) attempts.shift();
     recovering = Promise.resolve().then(async () => {
       await pending?.catch(() => {});
       const paths = ['websocket', 'websocket', 'stun', ...(policy.allowTURN === true ? ['turn'] : [])];
@@ -146,7 +157,7 @@ export async function connectResumableSession({ context, grant, prepareCarrier, 
     await switchTo('websocket');
     const bindingTimeout = setTimeout(session.close, 15000);
     try {
-      await bindMux(session.mux, grant);
+      leaseVersion = await bindMux(session.mux, grant);
       bound = true;
       if (!session.attached) recover();
     } finally {
@@ -158,10 +169,10 @@ export async function connectResumableSession({ context, grant, prepareCarrier, 
   }
   const probe = async () => {
     try {
-      await switchTo('stun');
+      await switchTo(initialRTCPath);
     } catch (error) {
       if (recovering) await recovering;
-      else if (!outerSignal.aborted && error instanceof ConnectivityError)
+      else if (!outerSignal.aborted && initialRTCPath === 'stun' && error instanceof ConnectivityError)
         await switchTo(policy.allowTURN === true ? 'mixed' : 'stun');
       else throw error;
     }
@@ -171,6 +182,7 @@ export async function connectResumableSession({ context, grant, prepareCarrier, 
   });
   return {
     mux: session.mux,
+    leaseVersion,
     get path() { return activePath; },
     attempts,
     http,

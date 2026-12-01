@@ -1,3 +1,9 @@
+# 2026-12-01 Shared QoS departure regression
+
+Added one regression using a private instance of the actual pinned SDK QoS controller: two healthy viewers retain the configured 144 FPS target; persistent delay from one viewer reduces shared bitrate/FPS; good replies from the other viewer do not hide that congestion; removing the slow viewer restores the remaining viewer's FPS target. No production QoS algorithm, capture service, ABI or experiment binary changed. This is controller-state evidence, not rendered FPS, complete bitrate recovery or resource cleanup acceptance.
+
+The first test omitted the SDK's existing bitrate-adjustment cooldown and failed before congestion adaptation. The corrected test honors that cooldown and passes (one passed, 91 filtered); the original failure log is preserved. Source, SDK, lock and test EXE hashes are recorded in artifacts/shared-qos-departure-20261201-summary.json. Existing upstream build/PDB warnings remain; no complete SDK regression or warning-free build claim. No networking/capture program was started.
+
 # 2026-11-12 macOS build follow-up
 
 Run `43131536269` compiled the macOS arm64 engine successfully, but its build
@@ -63,3 +69,34 @@ QEMU release acceptance (2026-11-25, explicit user decision): cross-compile, ins
 ## 2026-11-27 真实五路持续负载通过
 
 12 项桌面端点/文件队列检查、2 项共享帧等待检查及真实旧引擎拒绝检查通过。恢复匹配版本原生 SDK 并重建当前引擎和静态 CRT 插件后，真实五路分别持续 1801.46–1860.66 秒，5/5 通过；累计双向核对 311.77 GiB，解码与文件块错误为 0，最大实际帧间隔 798 ms。包含隐私失败优先、缺失确认不伪造及未知确认不计数的负向检查。证据和阶段构建边界见 `../gateway/docs/stress-30m-20261126.md`。
+# 2026-11-30 角色RTC业务握手接入
+
+现有connectRTC新增显式carrierLane入口，使用角色SDP/ICE适配和bootstrap bind/bound，匹配bound后才建立原业务mux与grant绑定。旧默认路径保留，未启用产品入口。新增4项握手／现有驱动失败清理测试；前端全套252项，251通过、0失败、1跳过。尚未完成Native调度、三连接业务路由、跨SDK同步和实际弱网验收，详见docs/video-network-handoff.md。
+
+# 2026-11-30 三连接会话与文件业务路由
+
+新增connectLaneSession并接preferred的显式carrierLanes选项；三角色共享原授权，媒体等待实际v2能力hello后就绪，媒体连接不再误走业务grant绑定。Desk实际rawRequest为文件请求添加仅本地bulk路由标记，普通HTTP仍interactive，可靠媒体控制也走interactive。前端258项：257通过、0失败、1跳过。当前为模拟及代码接线证据；Gateway/prepare尚未传递能力，产品默认未启用，真实三连接业务与弱网仍待验收。详见弱网交接头部。
+
+# 2026-11-30 认证能力确认与三Peer验收检查
+
+SignalControl显式新版本接收一次原Native能力确认，preferred-control等待实际feature后启动三连接；Viewer通过carrier_lanes=1请求新版本，未收到真实确认不能启用。Global及预备附着对应Gateway接线完成；Node/Edge及SDK同步未完成。前端260项：259通过、0失败、1跳过。验收脚本新增三角色实际选路和三个RTC创建检查，但未执行新浏览器／弱网运行；原业务验收仍未通过。
+
+# 2026-11-30 真实三连接与原弱网门槛复跑
+
+三连接组解除就绪后的启动signal监听，避免20秒选择期限误关已建立业务。真实Edge／Native／Host三PC无丢包联通、AV1/v2视频刷新／可靠回退及同业务查询通过；bulk尚无大文件负载，非完整验收。原600s10%seed7823严格丢弃复跑在第7查询request5019.5ms失败，同时Host fence9在5011ms超时，最后452帧在该查询期间未增长。完整目标继续未完成。资源最后观察进程0，仅清理证据；默认Native原哈希保留，未部署推送。最终前端259通过1跳过，详见docs/video-network-handoff.md头部。
+
+# 2026-11-30 单轮原600秒10%检查通过，整体未完成
+
+新增代理统计fixturePeer数字用于对应真实浏览器角色，未改传输策略。实际三PC长测600109ms，115次查询200同business、最大2376.8ms；AV1/v2专用视频无回退／解码错误，625实际丢弃回执，Host完成57次fence。仍记录5次stalled gap，且前轮查询和fence超时有效，不能声称稳定修复或整体完成。资源42样本／39warm、最终观察进程0；完整证据和剩余输入／文件／144FPS／平台矩阵见弱网交接头部。无部署推送。
+
+# 2026-11-30 三连接双向64MiB／5%业务检查通过
+
+旧592c候选实际文件负载通过：64MiB双向并发、两次完整读回一致，bulk实际双向各128MiB以上；978查询max1.36秒，视频及同business保留，2清理请求成功且目录文件0。资源最终观察进程0。本轮明确每PC UDP pacing，不宣称共享物理链路／真实输入／144FPS组合通过。
+
+卡顿附近保留栅栏时序已对齐，这些时段的Native日志预算不足，不能给出统一原因。后续Native媒体选路修正的新09eab候选尚未取得这些旧候选通过结论；物理FPS被Shell_SystemDialog覆盖拦下、Edge TURN第三PC无候选，完整目标继续未完成。详见docs/video-network-handoff.md头部，无部署推送。
+
+# 2026-11-30 Edge目标TURN三连接文件业务通过
+
+SDK显式声明carrier-lanes.v1协商偏好，原JSONbody不变；Gateway按已授权模式从现有池扣足六槽而非提高总上限。真实Global入口→Edge目标的8MiB和64MiB TURN并发／完整回读通过；64MiB bulk双向各128MiB以上，549查询max55.4ms，视频及同业务保留，原共享1MiB/s检查通过。16资源样本最终观察进程0，原两份TURN凭据撤销确认落盘；Native整体关闭确认缺失仍待查证。
+
+Desk前端261通过1跳过；当前新候选的600秒10%长测、卡顿、真实输入／144FPS、Edge浏览器入口、WSS、角色替换及完整矩阵继续未完成，不转移旧候选通过结论。证据见docs/video-network-handoff.md头部，未部署推送。

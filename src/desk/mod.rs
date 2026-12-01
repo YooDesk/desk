@@ -27,6 +27,8 @@ use crate::json::{codes, ApiError};
 #[cfg(any(target_os = "android", test))]
 mod android;
 pub mod encode;
+pub(crate) mod video_reference;
+pub(crate) mod video_codec_tag { include!("../../scripts/video_codec_tag.rs"); }
 #[cfg(feature = "desk-engine")]
 pub mod engine;
 pub mod input;

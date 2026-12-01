@@ -1,3 +1,5 @@
+import { mediaProfile } from './media-profile.js';
+import { viewerDefaults } from './viewer-defaults.js';
 import { connectPreferredControl } from './preferred-control.js';
 import { NegotiationInterrupted, negotiateSession } from './negotiation.js';
 import { releaseSession } from './release.js';
@@ -100,10 +102,11 @@ async function connectDeskEntry(productID) {
 export async function connectViewer(productID, recovery) {
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(productID)) throw new TypeError('invalid product');
   const origin = location.origin;
-  const requestedTransport = new URLSearchParams(location.search).get('transport');
-  const requestedPath =
-    requestedTransport === 'wss' ? 'websocket' : requestedTransport || 'resume';
-  if (!['stun', 'turn', 'websocket', 'resume'].includes(requestedPath))
+  const {carrierLanes, mediaRecoveryProfile, requestedPath} = viewerDefaults(productID, location.search);
+  const selectedMediaProfile = mediaProfile(mediaRecoveryProfile);
+  if (carrierLanes && ((requestedPath !== undefined && !['stun','turn'].includes(requestedPath)) || selectedMediaProfile.version !== 2))
+    throw new TypeError('carrier lanes require RTC and dependency2');
+  if (requestedPath !== undefined && !['stun', 'turn', 'websocket', 'resume'].includes(requestedPath))
     throw new TypeError('invalid viewer transport');
   const nativeFetch = recovery?.nativeFetch ?? globalThis.fetch.bind(globalThis);
   const NativeWebSocket = recovery?.NativeWebSocket ?? globalThis.WebSocket;
@@ -149,6 +152,7 @@ export async function connectViewer(productID, recovery) {
     }
     if (closed) return;
     closed = true;
+    removeEventListener('pagehide', leaving);
     clearInterval(pageTimer);
     abort.abort(new DOMException('Viewer closed', 'AbortError'));
     if (link) await link.close();
@@ -238,6 +242,7 @@ export async function connectViewer(productID, recovery) {
     };
     common = { origin, productID, csrfToken, fetchImpl: nativeFetch };
     const selection = {
+      carrierLanes,
       requestedPath,
       context,
       policy: created.policy,
@@ -250,12 +255,14 @@ export async function connectViewer(productID, recovery) {
           ...common,
           session: authorized,
           path,
+          carrierLanes: carrierLanes && path !== 'websocket',
           requestID: crypto.randomUUID(),
           signal: budget.signal,
           timeoutMs: budget.remaining(),
         });
         const owned = authorized;
         return {
+          carrierMode: carrierLanes && path !== 'websocket',
           session: owned,
           connectionGeneration: owned.connection_generation,
           grant: owned.grant,
@@ -265,6 +272,10 @@ export async function connectViewer(productID, recovery) {
           },
           context: { ...context, generation: owned.negotiation_generation },
           configuration: { iceServers: [], iceTransportPolicy: 'all' },
+          mediaRecoveryProfile,
+          ...(carrierLanes ? {onDiagnostic(row) {
+            if (row.phase === 'lane-failure') globalThis.dispatchEvent(new CustomEvent('raccess-lane-failure',{detail:row}));
+          }} : {}),
           url: owned.relay_url,
           deviceBind: { type: 'device.bind', token: owned.grant },
           async dispose({ retrying = false } = {}) {
@@ -280,7 +291,7 @@ export async function connectViewer(productID, recovery) {
         return new Promise((resolve, reject) => {
           const socket = new NativeWebSocket(
             approved.session.signal_url,
-            signalSubprotocols(approved.session.negotiation_generation),
+            signalSubprotocols(approved.session.negotiation_generation, {carrierLanes: approved.carrierMode}),
           );
           const timer = setTimeout(() => fail(), budget.remaining());
           const cleanup = () => {
@@ -353,6 +364,7 @@ export async function connectViewer(productID, recovery) {
               .map((server) => Date.parse(server.credential_expires_at));
             return {
               turnCredentialExpiresAt: Math.min(...turnExpiries),
+              mediaRecoveryProfile,
               configuration: { iceTransportPolicy: ice.ice_transport_policy,
                 iceServers: ice.ice_servers.map(({ urls, username, credential }) => ({ urls, ...(username ? { username, credential } : {}) })) },
               signaling: {
@@ -387,6 +399,7 @@ export async function connectViewer(productID, recovery) {
       await link.close();
       throw abort.signal.reason;
     }
+    Object.defineProperty(link, 'mediaVersion', {value:selectedMediaProfile.version});
     maintain(link.signalControl, authorized);
     // Keep a non-secret device selector in the navigation entry. Reload must create
     // a fresh resource authorization instead of racing the old generation's release.
@@ -415,6 +428,7 @@ export async function connectViewer(productID, recovery) {
         pair = currentPair;
         pairPath = path;
         return { path, pair: currentPair, channel: describeTransport(path, currentPair),
+          ...(link.selectedPairs ? {lanes:await link.selectedPairs()} : {}),
           attempts: state.attempts, probeEvents: probeEvents.map((event) => ({ ...event })) };
       },
       ...(requestedPath === 'resume' ? { switchTransport: link.switchTo } : {}),
@@ -447,13 +461,14 @@ export async function connectViewer(productID, recovery) {
           throw new Error('viewer scope changed');
         if (removers.has(frame)) return;
         const remove = installShim(link, { global: frame });
-        removers.set(frame, remove);
         frame.document.documentElement.dataset.transportPath = state.path;
         frame.document.documentElement.dataset.transportState = 'connected';
         const detach = () => {
+          frame.removeEventListener('pagehide', detach);
           remove();
           removers.delete(frame);
         };
+        removers.set(frame, detach);
         frame.addEventListener('pagehide', detach, { once: true });
       },
       close,

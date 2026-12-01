@@ -9,6 +9,7 @@
 include!(concat!(env!("OUT_DIR"), "/protos/mod.rs"));
 
 pub use message_v1::*;
+pub(crate) mod video;
 
 /// 端侧消息 profile 标识，用于能力响应与日志。
 pub const PROFILE: &str = "rustdesk-message.v1";

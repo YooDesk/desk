@@ -36,9 +36,15 @@ mod privacy;
 mod privileged;
 mod video_bridge;
 mod video_codec;
+mod video_negotiation;
+mod video_codec_tag { include!("../../scripts/video_codec_tag.rs"); }
 mod video_window;
 mod video_feedback;
 mod video_metrics;
+#[cfg(test)]
+mod video_quality_update { include!("../../scripts/video_quality_update.rs"); }
+#[cfg(test)]
+mod video_refresh_gate { include!("../../scripts/video_refresh_gate.rs"); }
 #[cfg(windows)]
 mod video_capture_priority { include!("../../scripts/video_capture_priority.rs"); }
 #[cfg(test)]
@@ -48,6 +54,10 @@ mod video_capture_timeout { include!("../../scripts/video_capture_timeout.rs"); 
 #[cfg(test)]
 #[path = "../../scripts/video_pipeline_pacing.rs"]
 mod video_pacing_tests;
+#[cfg(test)]
+#[path = "../../scripts/video_reference_messages.rs"]
+mod video_reference_message_tests;
+mod video_reference_map;
 #[cfg(target_os = "linux")]
 mod wayland_portal;
 
@@ -63,6 +73,79 @@ pub struct Frame {
     pub key: c_int,
     /// 媒体时间戳（毫秒）。
     pub pts: i64,
+}
+
+pub const YD_ENGINE_REFERENCE_KNOWN: u32 = 1;
+pub const YD_ENGINE_REFERENCE_DISPOSABLE: u32 = 2;
+
+/// Additive native C layout. See desk-engine/docs/poll-v3.md; never serialized.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameV3 {
+    pub len: usize,
+    pub key: i32,
+    pub codec: u32,
+    pub pts: i64,
+    pub reference_flags: u32,
+    pub reserved: u32,
+    pub required_predecessor_pts: i64,
+}
+
+impl FrameV3 {
+    fn from_output(len: usize, key: bool, codec: u32, pts: i64,
+        reference: Option<video_reference_map::MappedReference>) -> Self
+    {
+        let reference=reference.filter(|info|pts>=0&&if key {
+            !info.disposable && info.required_predecessor_pts.is_none()
+        }else{
+            info.required_predecessor_pts.is_some_and(|parent|parent>=0&&parent<pts)
+        });
+        Self {len,key:i32::from(key),codec,pts,reserved:0,
+            reference_flags:reference.map(|info|YD_ENGINE_REFERENCE_KNOWN|
+                if info.disposable {YD_ENGINE_REFERENCE_DISPOSABLE}else{0}).unwrap_or(0),
+            required_predecessor_pts:reference.and_then(|info|info.required_predecessor_pts).unwrap_or(-1),
+        }
+    }
+}
+
+#[cfg(test)]
+mod frame_v3_contract_tests {
+    use super::*;
+    use video_reference_map::MappedReference;
+
+    #[test]
+    fn unknown_and_known_reference_flags_have_unambiguous_sentinels() {
+        let unknown=FrameV3::from_output(3,false,3,100,None);
+        assert_eq!((unknown.reference_flags,unknown.required_predecessor_pts,unknown.reserved),(0,-1,0));
+        let key=FrameV3::from_output(3,true,3,100,Some(MappedReference {disposable:false,required_predecessor_pts:None}));
+        assert_eq!((key.reference_flags,key.required_predecessor_pts),(YD_ENGINE_REFERENCE_KNOWN,-1));
+        for disposable in [false,true] {
+            let delta=FrameV3::from_output(3,false,3,100,Some(MappedReference {disposable,required_predecessor_pts:Some(70)}));
+            assert_eq!(delta.required_predecessor_pts,70);
+            assert_eq!(delta.reference_flags,YD_ENGINE_REFERENCE_KNOWN|if disposable {YD_ENGINE_REFERENCE_DISPOSABLE}else{0});
+        }
+    }
+
+    #[test]
+    fn invalid_internal_references_are_exported_as_unknown() {
+        for (key,disposable,parent,pts) in [(true,true,None,100),(true,false,Some(70),100),
+            (false,true,None,100),(false,false,Some(-1),100),(false,true,Some(100),100),
+            (false,false,Some(101),100),(true,false,None,-1)] {
+            let output=FrameV3::from_output(3,key,3,pts,Some(MappedReference {disposable,required_predecessor_pts:parent}));
+            assert_eq!((output.reference_flags,output.required_predecessor_pts,output.reserved),(0,-1,0));
+        }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn versioned_native_layout_preserves_old_frame_and_matches_c_header() {
+        assert_eq!(std::mem::size_of::<Frame>(),24);
+        assert_eq!(std::mem::size_of::<FrameV3>(),40);
+        assert_eq!(std::mem::align_of::<FrameV3>(),8);
+        assert_eq!(std::mem::offset_of!(FrameV3,pts),16);
+        assert_eq!(std::mem::offset_of!(FrameV3,reference_flags),24);
+        assert_eq!(std::mem::offset_of!(FrameV3,required_predecessor_pts),32);
+    }
 }
 
 /// 结果码。
@@ -189,6 +272,33 @@ pub fn log_out(level: i32, text: &str) {
 /// 订阅显示器，连接独占预测帧缓存；fps/bitrate 来自产品配置。
 #[no_mangle]
 pub extern "C" fn yd_engine_subscribe(display: i32, conn: i32, fps: u32, bitrate: u32) -> c_int {
+    subscribe_with_codecs(display,conn,fps,bitrate,video_negotiation::Decoding::LEGACY)
+}
+
+/// Process-wide shared encoder policy; no capture initialization or permission grant.
+/// v1 modes: 0 conservative (default), 1 controlled non-reference scheduling.
+#[no_mangle]
+pub extern "C" fn yd_engine_video_policy_v1(version: u32, mode: u32, reserved: u32) -> c_int {
+    video_bridge::configure_reference_policy(version, mode, reserved)
+}
+
+/// Versioned internal decoder capabilities: masks 1=H264, 2=HEVC, 4=AV1;
+/// preferred is a codec tag (0=automatic). This does not enable browser support.
+#[no_mangle]
+pub extern "C" fn yd_engine_subscribe_v2(display: i32, conn: i32, fps: u32, bitrate: u32, mask: u32, preferred: u32) -> c_int {
+    let Some(decoding)=video_negotiation::Decoding::parse(mask,preferred) else {return YD_ERR_ARG;};
+    subscribe_with_codecs(display,conn,fps,bitrate,decoding)
+}
+
+/// Update this native viewer's decoder capabilities; an incompatible update
+/// fails without changing the admitted viewers or their shared codec.
+#[no_mangle]
+pub extern "C" fn yd_engine_video_codecs_v2(conn: i32, mask: u32, preferred: u32) -> c_int {
+    let Some(decoding)=video_negotiation::Decoding::parse(mask,preferred) else {return YD_ERR_ARG;};
+    video_bridge::update_codecs(conn,decoding)
+}
+
+fn subscribe_with_codecs(display: i32, conn: i32, fps: u32, bitrate: u32, decoding: video_negotiation::Decoding) -> c_int {
     if engine().is_none() {
         return YD_ERR_STATE;
     }
@@ -204,7 +314,7 @@ pub extern "C" fn yd_engine_subscribe(display: i32, conn: i32, fps: u32, bitrate
             return -3;
         }
     }
-    video_bridge::subscribe(display, conn, fps, bitrate)
+    video_bridge::subscribe(display, conn, fps, bitrate,decoding)
 }
 
 #[cfg(target_os = "macos")]
@@ -329,6 +439,23 @@ pub extern "C" fn yd_engine_poll(
     }
     video_bridge::poll(conn, data, cap, frame, timeout)
 }
+/// Versioned internal poll: writes a stable codec tag together with the frame.
+/// The original Frame layout and H.264-only yd_engine_poll remain unchanged.
+/// Tags: 1=H.264, 2=HEVC, 3=AV1, 4=VP8, 5=VP9. Output is written only on YD_OK.
+#[no_mangle]
+pub extern "C" fn yd_engine_poll_v2(conn: i32, data: *mut u8, cap: usize, frame: *mut Frame, codec: *mut u32, timeout: u64) -> c_int {
+    #[cfg(target_os = "linux")]
+    if !wayland_portal::ready() { return YD_ERR_STATE; }
+    video_bridge::poll_v2(conn, data, cap, frame, codec, timeout)
+}
+/// Atomically returns a frame and viewer-scoped dependency metadata.
+#[no_mangle]
+pub extern "C" fn yd_engine_poll_v3(conn: i32, data: *mut u8, cap: usize, frame: *mut FrameV3, timeout: u64) -> c_int {
+    if data.is_null() || frame.is_null() { return YD_ERR_ARG; }
+    #[cfg(target_os = "linux")]
+    if !wayland_portal::ready() { return YD_ERR_STATE; }
+    video_bridge::poll_v3(conn,data,cap,frame,timeout)
+}
 #[no_mangle]
 pub extern "C" fn yd_engine_video_ack(conn: i32, pts: i64) -> c_int {
     video_bridge::ack(conn, pts)
@@ -337,6 +464,11 @@ pub extern "C" fn yd_engine_video_ack(conn: i32, pts: i64) -> c_int {
 #[no_mangle]
 pub extern "C" fn yd_engine_video_ack_strict(conn: i32, pts: i64) -> c_int {
     video_bridge::ack_strict(conn, pts)
+}
+/// Internal versioned ACK outcome: 0=decoded, 1=reset-retired, negative=rejected.
+#[no_mangle]
+pub extern "C" fn yd_engine_video_ack_v2(conn: i32, pts: i64) -> c_int {
+    video_bridge::ack_v2(conn, pts)
 }
 /// Internal ownership snapshot: 1=fetched/pending, 0=absent/unfetched, negative=error.
 #[no_mangle]
@@ -397,23 +529,88 @@ fn cursor_message(message: &Message) -> Option<(Vec<u8>, bool)> {
     }
 }
 
-/// 提取 H.264 码流；非视频消息返回 `None`（调用方继续轮询）。
-fn h264_from(message: &Message) -> Option<(Vec<u8>, bool, i64)> {
+/// 提取已知编码包及其格式；非编码消息或空包返回 `None`。
+fn encoded_pictures_from(message: &Message) -> Option<Vec<(Vec<u8>, bool, i64, video_codec_tag::VideoCodec)>> {
     let Some(message::Union::VideoFrame(video)) = &message.union else {
         return None;
     };
-    let Some(video_frame::Union::H264s(frames)) = &video.union else {
-        return None;
+    use video_codec_tag::VideoCodec;
+    let (frames, codec) = match &video.union {
+        Some(video_frame::Union::H264s(frames)) => (frames, VideoCodec::H264),
+        Some(video_frame::Union::H265s(frames)) => (frames, VideoCodec::Hevc),
+        Some(video_frame::Union::Av1s(frames)) => (frames, VideoCodec::Av1),
+        Some(video_frame::Union::Vp8s(frames)) => (frames, VideoCodec::Vp8),
+        Some(video_frame::Union::Vp9s(frames)) => (frames, VideoCodec::Vp9),
+        _ => return None,
     };
-    let mut data = Vec::new();
-    let mut key = false;
-    let mut pts = 0i64;
+    let mut pictures: Vec<(Vec<u8>, bool, i64, VideoCodec)> = Vec::new();
+    let mut total = 0usize;
     for frame in &frames.frames {
-        data.extend_from_slice(&frame.data);
-        key |= frame.key;
-        pts = pts.max(frame.pts);
+        if frame.data.is_empty() { continue; }
+        if frame.pts < 0 { return None; }
+        total = total.checked_add(frame.data.len())?;
+        if total > 32 << 20 { return None; }
+        if let Some(previous) = pictures.last_mut().filter(|previous| previous.2 == frame.pts) {
+            previous.0.extend_from_slice(&frame.data);
+            previous.1 |= frame.key;
+        } else {
+            if pictures.len() >= video_window::MAX_FRAMES { return None; }
+            pictures.push((frame.data.to_vec(),frame.key,frame.pts,codec));
+        }
     }
-    Some((data, key, pts))
+    if pictures.is_empty() { return None; }
+    Some(pictures)
+}
+
+#[cfg(test)]
+mod codec_tag_tests {
+    use super::*;
+    use base::message_proto::{EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
+    use crate::video_codec_tag::VideoCodec;
+
+    #[test]
+    fn same_picture_pieces_merge_but_distinct_pts_keep_individual_keys() {
+        let mut frames=EncodedVideoFrames::new();
+        for (bytes,key,pts) in [(vec![1],false,10),(vec![2],true,10),(vec![3],false,20)] {
+            let mut frame=EncodedVideoFrame::new();frame.data=bytes.into();frame.key=key;frame.pts=pts;
+            frames.frames.push(frame);
+        }
+        for set in [VideoFrame::set_h264s,VideoFrame::set_h265s,VideoFrame::set_av1s] {
+            let mut video=VideoFrame::new();set(&mut video,frames.clone());
+            let mut message=Message::new();message.set_video_frame(video);
+            let pictures=encoded_pictures_from(&message).unwrap();
+            assert_eq!(pictures.len(),2);
+            assert_eq!((&pictures[0].0,pictures[0].1,pictures[0].2),(&vec![1,2],true,10));
+            assert_eq!((&pictures[1].0,pictures[1].1,pictures[1].2),(&vec![3],false,20));
+        }
+        frames.frames[0].pts=-1;
+        let mut video=VideoFrame::new();video.set_av1s(frames);
+        let mut message=Message::new();message.set_video_frame(video);
+        assert!(encoded_pictures_from(&message).is_none());
+    }
+
+    #[test]
+    fn codec_tag_matches_the_upstream_message_field() {
+        let mut frame=EncodedVideoFrame::new();frame.data=vec![1,2,3].into();frame.key=true;frame.pts=42;
+        let mut frames=EncodedVideoFrames::new();frames.frames.push(frame);
+        let setters: [(fn(&mut VideoFrame,EncodedVideoFrames),VideoCodec);5] = [
+            (VideoFrame::set_h264s,VideoCodec::H264),(VideoFrame::set_h265s,VideoCodec::Hevc),
+            (VideoFrame::set_av1s,VideoCodec::Av1),(VideoFrame::set_vp8s,VideoCodec::Vp8),
+            (VideoFrame::set_vp9s,VideoCodec::Vp9),
+        ];
+        for (set,expected) in setters {
+            let mut video=VideoFrame::new();set(&mut video,frames.clone());
+            let mut message=Message::new();message.set_video_frame(video);
+            let mut packets=encoded_pictures_from(&message).unwrap();
+            assert_eq!(packets.len(),1);
+            let packet=packets.pop().unwrap();
+            assert_eq!((packet.0,packet.1,packet.2,packet.3),(vec![1,2,3],true,42,expected));
+        }
+        assert!(encoded_pictures_from(&Message::new()).is_none());
+        let mut video=VideoFrame::new();video.set_h264s(EncodedVideoFrames::new());
+        let mut message=Message::new();message.set_video_frame(video);
+        assert!(encoded_pictures_from(&message).is_none());
+    }
 }
 
 #[cfg(test)]

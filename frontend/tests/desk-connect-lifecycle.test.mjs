@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFile} from 'node:fs/promises';
 const source=await readFile(new URL('../../browser_static/app.js',import.meta.url),'utf8');
-const start=source.indexOf('  var connectionWanted = false;'),end=source.indexOf('  // protobuf 最小解码',start);
+const start=source.indexOf('  var connectionWanted = false;'),end=source.indexOf('  // protobuf ',start);
+assert(start>=0&&end>start);
 function fixture(){
   const requests=[], timers=[], callbacks=[], storage=new Map();let release,entered,reloads=0;
   const gate=new Promise(resolve=>release=resolve),posted=new Promise(resolve=>entered=resolve);
@@ -65,11 +66,11 @@ function mediaFixture() {
   class Socket extends EventTarget {
     static OPEN=1;
     static mediaAvailable=true;
-    constructor(url,protocols){super();this.url=url;this.protocols=protocols;this.media=protocols.includes('raccess.media-ws.v1');this.readyState=0;this.mediaEpoch=2;sockets.push(this);}
+    constructor(url,protocols){super();this.url=url;this.protocols=protocols;this.media=protocols.some(p=>/^raccess\.media-ws\.v[12]$/.test(p));this.readyState=0;this.mediaEpoch=2;sockets.push(this);}
     close(){this.readyState=3;this.onclose?.();}
     discardMedia(){this.discarded=true;}
   }
-  Object.assign(f.context,{WebSocket:Socket,URL,location:{origin:'https://device.example'},
+  Object.assign(f.context,{WebSocket:Socket,URL,URLSearchParams,location:{origin:'https://device.example'},
     resetDecoder(){reset++;},refreshVideo(){refresh++;},clipboard:{start(){}},chat:{start(){}},
     request:async(method,url)=>{f.requests.push({method,url});return {ticket:'ticket-'+f.requests.length};}});
   f.state.sessionId='business-stays';
@@ -99,6 +100,21 @@ test('failed initial media negotiation falls back once without recreating the bu
   assert.equal(f.sockets.length,2);assert.equal(f.sockets[1].media,false);
   f.sockets[1].readyState=1;f.sockets[1].onopen();await opening;
   assert.equal(f.state.sessionId,'business-stays');assert.equal(f.requests.length,2);
+});
+
+for(const profile of ['dependency2','dependency2-expiry2000'])test(`explicit ${profile} requests only v2 and falls back to reliable video in the same business session`,async()=>{
+  const f=mediaFixture(),abort=new AbortController();
+  f.context.location.search='?media_profile='+profile;
+  const opening=f.context.openStream('/stream',0,abort.signal);
+  await new Promise(setImmediate);
+  assert(f.sockets[0].protocols.includes('raccess.media-ws.v2'));
+  assert(!f.sockets[0].protocols.includes('raccess.media-ws.v1'));
+  f.sockets[0].onerror();await new Promise(setImmediate);
+  assert.equal(f.sockets.length,2);
+  assert.equal(f.sockets[1].media,false);
+  f.sockets[1].readyState=1;f.sockets[1].onopen();await opening;
+  assert.equal(f.state.sessionId,'business-stays');
+  assert.equal(f.requests.length,2);
 });
 // 服务器已经创建会话但 POST 响应晚到时，模式切换必须释放该资源，且只有一个连接任务。
 test('a late session creation is deleted before the replacement connects',async()=>{

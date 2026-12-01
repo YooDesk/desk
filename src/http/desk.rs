@@ -25,6 +25,11 @@ use crate::json::{codes, ApiError};
 
 static DESKTOP_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 
+fn media_v2_negotiation_enabled() -> bool {
+    cfg!(feature = "desk-engine") &&
+        std::env::var("YOODESK_MEDIA_V2").as_deref() != Ok("0")
+}
+
 // Keep cleanup admissible even when ordinary desktop requests fill their budget.
 async fn desktop_call<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
@@ -72,9 +77,9 @@ async fn queued_desktop_call<T: Send + 'static>(
     .map_err(|_| ApiError::new(503, codes::DESK_ENGINE, "desktop operation failed"))?
 }
 
-async fn desktop_media(
-    operation: impl FnOnce() -> Result<(), ApiError> + Send + 'static,
-) -> Result<(), ApiError> {
+async fn desktop_media<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
     static WAITING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
     // 每条流只有一个在途控制命令；全局等待也有上限，不占用 blocking 线程。
@@ -92,6 +97,56 @@ async fn desktop_media(
     })
     .await
     .map_err(|_| ApiError::new(503, codes::DESK_ENGINE, "desktop operation failed"))?
+}
+
+// Tokio cannot cancel a running blocking operation. Keep its stream lease
+// until the operation itself returns, even when the awaiting WS is dropped.
+#[cfg(any(feature = "desk-engine", test))]
+async fn desktop_media_owned<T: Send + 'static, G: Send + 'static>(
+    keepalive: G,
+    operation: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    desktop_media(move || {
+        let _keepalive = keepalive;
+        operation()
+    }).await
+}
+
+#[cfg(feature = "desk-engine")]
+async fn refresh_video_owned(
+    session: &Arc<crate::business::DeskSession>,
+    subscription: &Arc<crate::business::desk_session::ExclusiveVideoStream>,
+    wire: &Arc<std::sync::Mutex<super::media_stream_v2::StreamV2>>,
+) -> Result<(), ApiError> {
+    let session = session.clone();
+    let wire = wire.clone();
+    desktop_media_owned(subscription.clone(), move || {
+        let mut wire = wire.lock().unwrap();
+        session.refresh_video()?;
+        wire.refreshed();
+        Ok(())
+    }).await
+}
+
+#[cfg(feature = "desk-engine")]
+async fn request_stream_v2_refresh(
+    socket: &mut WebSocket,
+    session: &Arc<crate::business::DeskSession>,
+    subscription: &Arc<crate::business::desk_session::ExclusiveVideoStream>,
+    wire: &Arc<std::sync::Mutex<super::media_stream_v2::StreamV2>>,
+    fenced: bool,
+) -> Result<(), ApiError> {
+    let reset = {
+        let mut wire = wire.lock().unwrap();
+        if wire.fence_pending() { return Ok(()); }
+        if fenced { wire.begin_fence(std::time::Instant::now()) } else { wire.reset() }
+            .map_err(|_| ApiError::new(409,codes::STATE_CONFLICT,"invalid media reset"))?
+    };
+    let sent=super::send_ws_message(socket, reset).await;
+    if fenced {wire.lock().unwrap().fence_written(sent.is_ok());}
+    sent.map_err(|_| ApiError::new(503,codes::DESK_ENGINE,"media reset send failed"))?;
+    if !fenced { refresh_video_owned(session,subscription,wire).await?; }
+    Ok(())
 }
 
 async fn bounded_desktop_call<T: Send + 'static>(
@@ -130,18 +185,27 @@ pub async fn capabilities(State(state): State<Arc<AppState>>, headers: HeaderMap
     limits.insert("max_sessions".into(), state.config.max_sessions as u64);
     limits.insert("fps".into(), state.config.fps as u64);
     limits.insert("stream_ticket_ttl_seconds".into(), 30);
-    let (capabilities, platform) = match desktop_call(move || {
+    let (capabilities, platform, native_video) = match desktop_call(move || {
         let backend = state.business.desk.backend();
-        Ok((backend.capabilities(), backend.platform_info()))
+        #[cfg(feature = "desk-engine")]
+        let native_video=backend.as_any_engine().is_some();
+        #[cfg(not(feature = "desk-engine"))]
+        let native_video=false;
+        Ok((backend.capabilities(), backend.platform_info(),native_video))
     })
     .await
     {
         Ok(data) => data,
         Err(err) => return failure(&err, &request_id).into_response(),
     };
+    let mut supported_features=capabilities.features();
+    if native_video { supported_features.push("desk.video.codecs.reduce".into()); }
+    if native_video && media_v2_negotiation_enabled() {
+        supported_features.push("desk.video.stream.reopen".into());
+    }
     let data = CapabilitiesData {
         protocol_version: 2,
-        supported_features: capabilities.features(),
+        supported_features,
         limits,
         stream_profile: crate::proto::PROFILE,
         // 真实采集与编码已有回归，但 T02 的浏览器媒体互通尚未完成，保持 provisional。
@@ -600,6 +664,7 @@ pub async fn endpoint(
         Err(e) => return failure(&e, &request_id).into_response(),
     };
     let keys: &[&str] = match value["action"].as_str() {
+        Some("video.codecs") => &["action","video_codecs"],
         Some("input.release") => &["action"],
         Some("files.roots") => &["action"],
         Some("files.list" | "files.download") => &["action", "path", "root_id"],
@@ -646,6 +711,7 @@ pub async fn endpoint(
     }
     // FFI、文件 I/O、隐私屏等待均在 blocking 线程，避免堵塞 HTTP/WS runtime。
     let scope = match value["action"].as_str() {
+        Some("video.codecs") => Some("screen.view"),
         Some("files.roots" | "files.list" | "files.download" | "files.read") => Some("files.read"),
         Some(
             "files.upload" | "files.write" | "files.commit" | "files.create" | "files.delete"
@@ -913,6 +979,33 @@ pub async fn events_ws(
         .on_upgrade(move |socket| run_events(socket, snapshot, receiver))
 }
 
+fn stream_media_protocol(headers: &HeaderMap, v2_available: bool) -> Result<Option<&'static str>, ApiError> {
+    let mut v1 = false;
+    let mut v2 = false;
+    let mut fences = 0;
+    // Repeated HTTP fields are one offer. Inspect all of them so versions
+    // cannot disagree between the host and the forwarding WebSocket parser.
+    for value in headers.get_all("sec-websocket-protocol") {
+        let value = value.to_str().map_err(|_| ApiError::new(409, codes::STATE_CONFLICT, "invalid media protocol offer"))?;
+        for protocol in value.split(',').map(str::trim) {
+            v1 |= protocol == crate::media_wire::WS_PROTOCOL;
+            v2 |= protocol == super::media_stream_v2::WS_PROTOCOL;
+            if protocol == super::media_stream_v2::RESET_FENCE_PROTOCOL { fences += 1; }
+        }
+    }
+    if (v2 && (v1 || !v2_available)) || fences > 1 || (fences == 1 && !v2) {
+        return Err(ApiError::new(409, codes::STATE_CONFLICT, "media v2 is unavailable"));
+    }
+    Ok(if v2 { Some(super::media_stream_v2::WS_PROTOCOL) }
+        else if v1 { Some(crate::media_wire::WS_PROTOCOL) } else { None })
+}
+
+#[cfg(feature = "desk-engine")]
+fn stream_reset_fence_offered(headers:&HeaderMap) -> bool {
+    headers.get_all("sec-websocket-protocol").iter().filter_map(|value|value.to_str().ok())
+        .flat_map(|value|value.split(',')).any(|value|value.trim()==super::media_stream_v2::RESET_FENCE_PROTOCOL)
+}
+
 /// `GET sessions/{id}/stream/`（WS）
 pub async fn stream_ws(
     State(state): State<Arc<AppState>>,
@@ -939,26 +1032,49 @@ pub async fn stream_ws(
         )
         .into_response();
     }
-    let media = headers.get("sec-websocket-protocol").and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.split(',').any(|protocol| protocol.trim() == crate::media_wire::WS_PROTOCOL));
+    let media_v2_enabled = media_v2_negotiation_enabled();
+    let protocol = match stream_media_protocol(&headers, media_v2_enabled) {
+        Ok(protocol) => protocol,
+        Err(error) => return failure(&error, &request_id).into_response(),
+    };
+    let media = protocol == Some(crate::media_wire::WS_PROTOCOL);
+    let media_v2 = protocol == Some(super::media_stream_v2::WS_PROTOCOL);
+    #[cfg(feature = "desk-engine")]
+    let reset_fence = media_v2 && stream_reset_fence_offered(&headers);
+    if media && !session.supports_legacy_media() {
+        return failure(&ApiError::new(409,codes::STATE_CONFLICT,"media v1 requires H264-only capabilities"),&request_id).into_response();
+    }
     // 仍先完成原票据与资源认证；绝不回显 ticket 候选。
-    ws.protocols([crate::media_wire::WS_PROTOCOL, BUSINESS_STREAM_PROTOCOL])
+    ws.protocols([if media_v2 {super::media_stream_v2::WS_PROTOCOL} else {crate::media_wire::WS_PROTOCOL}, BUSINESS_STREAM_PROTOCOL])
         .max_frame_size(16 << 20)
         .on_upgrade(move |socket| async move {
             // A failed HTTP upgrade must never count as an attached viewer.
-            let Ok(receiver) = session.subscribe_frames() else {
-                return;
+            let (receiver, exclusive) = if media_v2 {
+                let Ok((receiver,guard)) = session.subscribe_frames_v2() else {return;};
+                (receiver,Some(guard))
+            } else {
+                let Ok(receiver) = session.subscribe_frames() else {return;};
+                (receiver,None)
             };
             let cursors = session.subscribe_cursors();
             let (audio, format) = session.subscribe_audio();
-            tokio::select! {
+            if media_v2 {
+                #[cfg(feature = "desk-engine")]
+                tokio::select! {
+                    biased;
+                    _ = session.closed() => {}
+                    _ = run_stream_v2(socket,session.clone(),receiver,cursors,audio,format,exclusive.as_ref().unwrap().clone(),reset_fence) => {}
+                }
+            } else { tokio::select! {
                 biased;
                 _ = session.closed() => {}
                 _ = run_stream(socket, session.clone(), receiver, cursors, audio, format, media) => {}
-            }
-            // 新媒体流允许同业务会话内重开视频；宽限只延迟无流资源回收，
-            // 不延长业务授权或动态租期，旧可靠流保持原行为。
-            if media { tokio::time::sleep(Duration::from_secs(5)).await; }
+            } }
+            drop(exclusive);
+            // V2能力可能晚于可靠首图就绪；两种载体之间的升级也需要重订阅宽限。
+            // 只延迟无流回收，不延长授权/租期，显式关闭和撤权仍立即生效。
+            // 未启用V2时，旧可靠流仍按原路径回收。
+            if media || media_v2 || media_v2_enabled { tokio::time::sleep(Duration::from_secs(5)).await; }
             // 页面卸载时DELETE可能丢失或恰遇CSRF轮换；流断开由服务端回收。
             // 关闭包含原生I/O，不能阻塞Tokio网络线程。
             if let Err(error) =
@@ -972,25 +1088,25 @@ pub async fn stream_ws(
 /// WS 授权：票据优先；没有票据时使用同源 Cookie/Bearer。
 ///
 /// 关键：客户端提交了坏票据时禁止回退 Cookie（设计 §3）。
+fn stream_ticket_candidate(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
+    let invalid = || ApiError::new(400, codes::INVALID_REQUEST, "invalid stream ticket");
+    let mut protocols = Vec::new();
+    for value in headers.get_all("sec-websocket-protocol") {
+        let text = value.to_str().map_err(|_| invalid())?;
+        protocols.extend(text.split(',').map(str::trim));
+    }
+    let (ticket, bad) = extract_ticket_candidate(protocols);
+    if bad { return Err(invalid()); }
+    Ok(ticket)
+}
+
 fn authorize_ws(
     state: &AppState,
     headers: &HeaderMap,
     id: uuid::Uuid,
     channel: TicketChannel,
 ) -> Result<(AccessContext, Arc<crate::business::DeskSession>), ApiError> {
-    let protocols: Vec<&str> = headers
-        .get("sec-websocket-protocol")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.split(',').map(str::trim).collect())
-        .unwrap_or_default();
-    let (ticket, bad) = extract_ticket_candidate(protocols);
-    if bad {
-        return Err(ApiError::new(
-            400,
-            codes::INVALID_REQUEST,
-            "invalid stream ticket",
-        ));
-    }
+    let ticket = stream_ticket_candidate(headers)?;
     let context = match ticket {
         Some(ticket) => state.access.consume_ticket(ticket, channel)?,
         None => {
@@ -1110,6 +1226,8 @@ enum StreamControl {
     RefreshVideo {},
     #[serde(rename = "ping")]
     Ping { id: u64 },
+    #[serde(rename = "video_reset_fence_ack")]
+    ResetFenceAck { v:u32, fence:u32 },
 }
 
 fn stream_control(text: &str) -> Result<StreamControl, ()> {
@@ -1119,6 +1237,7 @@ fn stream_control(text: &str) -> Result<StreamControl, ()> {
     let control: StreamControl = serde_json::from_str(text).map_err(|_| ())?;
     if matches!(control, StreamControl::VideoReceived { pts } if pts > 9_007_199_254_740_991)
         || matches!(control, StreamControl::Ping { id } if id > 9_007_199_254_740_991)
+        || matches!(control, StreamControl::ResetFenceAck {v,fence} if v != 1 || fence == 0)
     {
         return Err(());
     }
@@ -1146,8 +1265,7 @@ async fn run_stream(
     let mut wire = super::media_lane::StreamWire::new(media);
     let mut waiting_key = true;
     let mut last_pts = -1i64;
-    let mut last_refresh = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    let mut refresh_queued = false;
+    let mut recovery = super::media_recovery::Recovery::default();
     let mut refresh_tick = tokio::time::interval(std::time::Duration::from_millis(50));
     refresh_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     if let Some(format) = format {
@@ -1161,10 +1279,8 @@ async fn run_stream(
     }
     loop {
         tokio::select! {
-            _ = refresh_tick.tick(), if refresh_queued => {
-                if last_refresh.elapsed() >= std::time::Duration::from_millis(250) {
-                    refresh_queued = false;
-                    last_refresh = std::time::Instant::now();
+            _ = refresh_tick.tick(), if recovery.pending() => {
+                if recovery.poll(std::time::Instant::now()) {
                     waiting_key = true;
                     frames = frames.resubscribe();
                     let Ok(reset) = wire.reset() else { break; };
@@ -1188,14 +1304,8 @@ async fn run_stream(
                             },
                             Ok(StreamControl::VideoReceived { .. }) => break,
                             Ok(StreamControl::RefreshVideo {}) => {
-                                // 多次错误合并为一次重建，避免客户端让编码器持续重启。
-                                if last_refresh.elapsed() < std::time::Duration::from_millis(250) {
-                                    // 已请求的 IDR 本身也可能解码失败：合并到一个待执行位，不能吞掉恢复请求。
-                                    refresh_queued = true;
-                                    continue;
-                                }
-                                refresh_queued = false;
-                                last_refresh = std::time::Instant::now();
+                                // 多次错误合并为一次恢复请求，与主机队列丢帧共用节流。
+                                if !recovery.request(std::time::Instant::now()) { continue; }
                                 waiting_key = true;
                                 frames = frames.resubscribe();
                                 let Ok(reset) = wire.reset() else { break; };
@@ -1206,7 +1316,7 @@ async fn run_stream(
                                 if super::send_ws_message(&mut socket, Message::Text(serde_json::json!({"type":"pong","id":id}).to_string().into())).await.is_err() { break; }
                                 Ok(())
                             }
-                            Err(()) => {
+                            Ok(StreamControl::ResetFenceAck { .. }) | Err(()) => {
                                 let _ = super::send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {code:1008, reason:"invalid stream control".into()}))).await;
                                 break;
                             }
@@ -1224,12 +1334,14 @@ async fn run_stream(
             frame = frames.recv() => {
                 match frame {
                     Ok(frame) => {
+                        if recovery.pending() { continue; }
                         let Ok(message) = crate::proto::Message::parse_from_bytes(&frame) else { break; };
-                        let Some(crate::proto::message_v1::message::Union::VideoFrame(video)) = message.union else { break; };
-                        let Some(crate::proto::message_v1::video_frame::Union::H264s(video)) = video.union else { break; };
-                        for piece in &video.frames { wire.observe_h264(&piece.data); }
-                        let key = video.frames.iter().any(|f| f.key);
-                        let pts = video.frames.iter().map(|f| f.pts).max().unwrap_or(-1);
+                        let Some((codec,pieces)) = crate::proto::video::pieces(&message) else { break; };
+                        if codec == crate::desk::video_codec_tag::VideoCodec::H264 {
+                            for piece in pieces { wire.observe_h264(&piece.data); }
+                        } else if media { break; }
+                        let key = pieces.iter().any(|f| f.key);
+                        let pts = pieces.iter().map(|f| f.pts).max().unwrap_or(-1);
                         if waiting_key && (!key || pts <= last_pts) { continue; }
                         waiting_key = false;
                         last_pts = pts;
@@ -1245,6 +1357,7 @@ async fn run_stream(
                         // 预测帧丢失后不能继续转发旧链；从新 IDR 恢复。
                         waiting_key = true;
                         frames = frames.resubscribe();
+                        if !recovery.request(std::time::Instant::now()) { continue; }
                         let Ok(reset) = wire.reset() else { break; };
                         if super::send_ws_message(&mut socket, reset).await.is_err() { break; }
                         if refresh_video(&session).await.is_err() { break; }
@@ -1283,6 +1396,207 @@ async fn run_stream(
     }
 }
 
+#[cfg(feature = "desk-engine")]
+async fn run_stream_v2(
+    mut socket: WebSocket,
+    session: Arc<crate::business::DeskSession>,
+    mut frames: broadcast::Receiver<Arc<Vec<u8>>>,
+    mut cursors: broadcast::Receiver<Arc<Vec<u8>>>,
+    mut audio: broadcast::Receiver<Arc<Vec<u8>>>,
+    format: Option<Arc<Vec<u8>>>,
+    subscription: Arc<crate::business::desk_session::ExclusiveVideoStream>,
+    reset_fence: bool,
+) {
+    use protobuf::Message as _;
+    use super::media_stream_trace::{Trace,Phase,End};
+    let wire = Arc::new(std::sync::Mutex::new(super::media_stream_v2::StreamV2::default()));
+    let mut trace=Trace::new();
+    // Cached startup replay cannot establish v2 SDK ownership; request a fresh IDR.
+    if refresh_video_owned(&session, &subscription, &wire).await.is_err() {trace.finish(End::StartupRefresh);return;}
+    let mut waiting_key = true;
+    let mut last_pts = -1i64;
+    let mut recovery = super::media_recovery::Recovery::started(std::time::Instant::now());
+    let mut refresh_tick = tokio::time::interval(std::time::Duration::from_millis(50));
+    refresh_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    if let Some(format) = format {
+        trace.phase(Phase::Format);
+        let Ok(format) = wire.lock().unwrap().reliable(&format) else {trace.finish(End::FormatEnvelope);return;};
+        if super::send_ws_message(&mut socket, format)
+            .await
+            .is_err()
+        {
+            trace.finish(End::FormatWrite);return;
+        }
+    }
+    let exit_reason=loop {
+        trace.phase(Phase::Waiting);
+        tokio::select! {
+            _ = refresh_tick.tick(), if recovery.pending() || wire.lock().unwrap().wants_refresh_tick(reset_fence) => {
+                trace.phase(Phase::Refresh);
+                if wire.lock().unwrap().fence_expired(std::time::Instant::now()) { break End::FenceTimeout; }
+                let stalled = reset_fence && wire.lock().unwrap().decode_stalled(std::time::Instant::now());
+                if !wire.lock().unwrap().fence_pending() && (recovery.poll(std::time::Instant::now()) || stalled) {
+                    waiting_key = true;
+                    frames = frames.resubscribe();
+                    if request_stream_v2_refresh(&mut socket,&session,&subscription,&wire,reset_fence).await.is_err() { break End::Refresh; }
+                }
+            }
+            message = socket.recv() => {
+                trace.phase(Phase::Receive);
+                match message {
+                    Some(Ok(Message::Ping(payload))) => {
+                        if super::send_ws_message(&mut socket, Message::Pong(payload)).await.is_err() { break End::PongWrite; }
+                    }
+                    Some(Ok(Message::Close(_)))=>break End::PeerClose,
+                    None=>break End::PeerEnd,
+                    Some(Err(_))=>break End::Receive,
+                    Some(Ok(Message::Text(text))) => {
+                        trace.phase(Phase::Control);
+                        if serde_json::from_str::<Value>(&text).ok().is_some_and(|v|v["type"] == "media_drop") {
+                            trace.phase(Phase::Discard);
+                            let session = Arc::clone(&session); let wire = wire.clone();
+                            let result = desktop_media_owned(subscription.clone(), move || wire.lock().unwrap().discard(text.as_bytes(),
+                                |pts|session.discard_video(pts).map_err(anyhow::Error::new))
+                                .map_err(|_|ApiError::new(409,codes::STATE_CONFLICT,"invalid media discard"))).await;
+                            if result.is_err() {break End::Discard;}
+                            continue;
+                        }
+                        let result = match stream_control(&text) {
+                            Ok(StreamControl::VideoReceived { pts }) if pts as i64 <= last_pts => {
+                                let session = Arc::clone(&session);
+                                let wire = wire.clone();
+                                desktop_media_owned(subscription.clone(), move || wire.lock().unwrap().decoded_v2_with_ownership(pts as i64,
+                                    |pts|session.ack_video_v2(pts).map_err(anyhow::Error::new),
+                                    |pts|session.video_is_fetched(pts).map_err(anyhow::Error::new))
+                                    .map_err(|_|ApiError::new(409,codes::STATE_CONFLICT,"invalid decoded media ACK"))).await
+                            },
+                            Ok(StreamControl::VideoReceived { .. }) => break End::FutureAck,
+                            Ok(StreamControl::RefreshVideo {}) => {
+                                if wire.lock().unwrap().fence_pending() { continue; }
+                                // 多次错误合并为一次恢复请求，与主机队列丢帧共用节流。
+                                if !recovery.request(std::time::Instant::now()) { continue; }
+                                waiting_key = true;
+                                frames = frames.resubscribe();
+                                request_stream_v2_refresh(&mut socket,&session,&subscription,&wire,reset_fence).await
+                            }
+                            Ok(StreamControl::ResetFenceAck {v,fence}) if reset_fence => {
+                                let session = session.clone(); let wire = wire.clone();
+                                let result = desktop_media_owned(subscription.clone(), move ||
+                                    wire.lock().unwrap().complete_fence(v,fence,
+                                        ||session.refresh_video().map_err(anyhow::Error::new))
+                                    .map_err(|_|ApiError::new(409,codes::STATE_CONFLICT,"invalid media reset fence"))).await;
+                                if result.is_ok() {
+                                    waiting_key = true;
+                                    frames = frames.resubscribe();
+                                    recovery = super::media_recovery::Recovery::started(std::time::Instant::now());
+                                }
+                                result
+                            }
+                            Ok(StreamControl::ResetFenceAck {..}) => break End::UnexpectedFenceAck,
+                            Ok(StreamControl::Ping { id }) => {
+                                if super::send_ws_message(&mut socket, Message::Text(serde_json::json!({"type":"pong","id":id}).to_string().into())).await.is_err() { break End::PingWrite; }
+                                Ok(())
+                            }
+                            Err(()) => {
+                                let _ = super::send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {code:1008, reason:"invalid stream control".into()}))).await;
+                                break End::InvalidControl;
+                            }
+                        };
+                        if let Err(error) = result {
+                            tracing::warn!(session = %session.id(), %error, "桌面串流控制失败");
+                            let _ = super::send_ws_message(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {code:1011, reason:"desktop stream control failed".into()}))).await;
+                            break End::Control;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) => {},
+                    Some(Ok(_)) => break End::UnexpectedMessage,
+                }
+            }
+            frame = frames.recv() => {
+                trace.phase(Phase::Frame);
+                match frame {
+                    Ok(frame) => {
+                        if wire.lock().unwrap().fence_pending() || recovery.pending() { continue; }
+                        let Ok(message) = crate::proto::Message::parse_from_bytes(&frame) else { break End::FrameParse; };
+                        let Some((codec,pieces)) = crate::proto::video::pieces(&message) else {break End::FrameShape;};
+                        let key = pieces.iter().any(|f| f.key);
+                        let pts = pieces.iter().map(|f| f.pts).max().unwrap_or(-1);
+                        if pts <= last_pts || (waiting_key && !key) { continue; }
+                        // An SDK/shared-encoder refresh may produce a key without
+                        // a client request. Fence old ACKs before replacing it too.
+                        if key && reset_fence && wire.lock().unwrap().has_unsettled() {
+                            waiting_key = true;
+                            frames = frames.resubscribe();
+                            if request_stream_v2_refresh(&mut socket,&session,&subscription,&wire,true).await.is_err() { break End::Refresh; }
+                            continue;
+                        }
+                        let disposable = codec==crate::desk::video_codec_tag::VideoCodec::H264 && pieces.len() == 1 && !key &&
+                            super::media_source_v2::proven_non_reference_p(&pieces[0].data);
+                        // SDK host poll currently returns exactly one encoded picture per message.
+                        if pieces.len() != 1 {break End::FrameShape;}
+                        let source=match session.video_reference(&frame,pts) {
+                            Some(reference)=>super::media_stream_v2::ReferenceSource::Sdk(reference),
+                            None if disposable=>super::media_stream_v2::ReferenceSource::ProvenH264,
+                            None=>super::media_stream_v2::ReferenceSource::Unknown,
+                        };
+                        trace.phase(Phase::Admission);
+                        let session = session.clone(); let wire = wire.clone();
+                        let result = desktop_media_owned(subscription.clone(), move || wire.lock().unwrap().video_source(&frame,key,pts,codec,source,
+                            |pts|session.video_is_fetched(pts).map_err(anyhow::Error::new))
+                            .map_err(|_|ApiError::new(503,codes::DESK_ENGINE,"v2 media admission failed"))).await;
+                        let frame = match result {Ok(Some(frame))=>frame,Ok(None)=>continue,Err(_)=>break End::Admission};
+                        waiting_key = false;
+                        last_pts = pts;
+                        trace.phase(Phase::FrameWrite);
+                        if let Err(error)=super::send_ws_message_outcome(&mut socket,frame).await {
+                            break match error {super::WsWriteError::Deadline=>End::FrameWriteDeadline,
+                                super::WsWriteError::Transport=>End::FrameWriteTransport};
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // 预测帧丢失后不能继续转发旧链；从新 IDR 恢复。
+                        waiting_key = true;
+                        frames = frames.resubscribe();
+                        if !recovery.request(std::time::Instant::now()) { continue; }
+                        if request_stream_v2_refresh(&mut socket,&session,&subscription,&wire,reset_fence).await.is_err() { break End::Refresh; }
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break End::FramesClosed,
+                }
+            }
+            cursor = cursors.recv() => {
+                trace.phase(Phase::Cursor);
+                match cursor {
+                    Ok(message) => {
+                        let Ok(message) = wire.lock().unwrap().reliable(&message) else { break End::CursorEnvelope; };
+                        if super::send_ws_message(&mut socket, message)
+                            .await
+                            .is_err()
+                        {
+                            break End::CursorWrite;
+                        }
+                    }
+                    // 光标是瞬时状态，落后时直接丢弃旧值。
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break End::CursorsClosed,
+                }
+            }
+            audio = audio.recv() => {
+                trace.phase(Phase::Audio);
+                match audio {
+                    Ok(bytes) => {
+                        let Ok(message) = wire.lock().unwrap().reliable(&bytes) else { break End::AudioEnvelope; };
+                        if super::send_ws_message(&mut socket, message).await.is_err() { break End::AudioWrite; }
+                    },
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break End::AudioClosed,
+                }
+            }
+        }
+    };
+    trace.finish(exit_reason);
+}
+
 fn parse_uuid(value: &str) -> Result<uuid::Uuid, ApiError> {
     uuid::Uuid::parse_str(value)
         .map_err(|_| ApiError::new(400, codes::INVALID_REQUEST, "invalid session id"))
@@ -1306,9 +1620,10 @@ fn request_id(headers: &HeaderMap) -> String {
 }
 
 fn origin(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
+    let mut values = headers.get_all(header::ORIGIN).iter();
+    let value = values.next()?;
+    if values.next().is_some() { return None; }
+    value.to_str().ok()
 }
 
 fn int_field(value: &Value, name: &str) -> Result<i32, ApiError> {
@@ -1492,6 +1807,28 @@ mod tests {
         task.await.unwrap().unwrap();
     }
 
+    #[tokio::test]
+    async fn canceled_media_waiter_retains_subscription_until_running_sdk_operation_finishes() {
+        struct Lease(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for Lease {
+            fn drop(&mut self) { let _ = self.0.take().unwrap().send(()); }
+        }
+        let (released_tx, mut released_rx) = tokio::sync::oneshot::channel();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let task = tokio::spawn(super::desktop_media_owned(Lease(Some(released_tx)), move || {
+            entered_tx.send(()).unwrap();
+            finish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(())
+        }));
+        entered_rx.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(matches!(released_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+        finish_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), released_rx).await.unwrap().unwrap();
+    }
+
     #[test]
     fn stream_controls_match_browser_contract() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
@@ -1512,6 +1849,91 @@ mod tests {
             super::stream_control("{\"type\":\"refresh_video\",\"type\":\"refresh_video\"}")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn reset_fence_requires_an_explicit_unique_v2_offer_and_exact_ack() {
+        let mut headers=HeaderMap::new();
+        headers.insert("sec-websocket-protocol","raccess.media-reset-fence.v1".parse().unwrap());
+        assert!(super::stream_media_protocol(&headers,true).is_err());
+        headers.append("sec-websocket-protocol","raccess.media-ws.v2".parse().unwrap());
+        assert_eq!(super::stream_media_protocol(&headers,true).unwrap(),Some(super::super::media_stream_v2::WS_PROTOCOL));
+        assert!(super::stream_media_protocol(&headers,false).is_err());
+        headers.append("sec-websocket-protocol","raccess.media-reset-fence.v1".parse().unwrap());
+        assert!(super::stream_media_protocol(&headers,true).is_err());
+        for text in [
+            r#"{"type":"video_reset_fence_ack","v":1,"fence":1}"#,
+            r#"{"type":"video_reset_fence_ack","v":1,"fence":4294967295}"#,
+        ] { assert!(super::stream_control(text).is_ok());assert!(super::events_ping(text).is_err()); }
+        for text in [
+            r#"{"type":"video_reset_fence_ack","v":2,"fence":1}"#,
+            r#"{"type":"video_reset_fence_ack","v":1,"fence":0}"#,
+            r#"{"type":"video_reset_fence_ack","v":1,"fence":1.5}"#,
+            r#"{"type":"video_reset_fence_ack","v":1,"fence":4294967296}"#,
+            r#"{"type":"video_reset_fence_ack","v":1,"fence":1,"fence":1}"#,
+            r#"{"type":"video_reset_fence_ack","v":1,"fence":1,"pts":10}"#,
+        ] { assert!(super::stream_control(text).is_err()); }
+    }
+
+    #[test]
+    fn websocket_origin_requires_one_unambiguous_http_field() {
+        let expected="https://device.example";
+        let mut headers=HeaderMap::new();
+        assert!(crate::access::require_exact_origin(super::origin(&headers),expected).is_err());
+        headers.append(header::ORIGIN,expected.parse().unwrap());
+        assert!(crate::access::require_exact_origin(super::origin(&headers),expected).is_ok());
+        for second in [expected,"https://other.example"] {
+            let mut duplicate=headers.clone();duplicate.append(header::ORIGIN,second.parse().unwrap());
+            assert!(crate::access::require_exact_origin(super::origin(&duplicate),expected).is_err());
+        }
+        headers.insert(header::ORIGIN,axum::http::HeaderValue::from_bytes(&[0xff]).unwrap());
+        assert!(crate::access::require_exact_origin(super::origin(&headers),expected).is_err());
+        headers.insert(header::ORIGIN,"https://device.example, https://other.example".parse().unwrap());
+        assert!(crate::access::require_exact_origin(super::origin(&headers),expected).is_err());
+    }
+
+    #[test]
+    fn stream_ticket_in_later_http_field_cannot_be_ignored_for_cookie_fallback() {
+        let mut headers=HeaderMap::new();
+        headers.append("sec-websocket-protocol","raccess.business.v2".parse().unwrap());
+        assert_eq!(super::stream_ticket_candidate(&headers).unwrap(),None);
+        headers.append("sec-websocket-protocol","raccess.ticket.later".parse().unwrap());
+        assert_eq!(super::stream_ticket_candidate(&headers).unwrap(),Some("later"));
+        headers.append("sec-websocket-protocol","raccess.ticket.another".parse().unwrap());
+        assert!(super::stream_ticket_candidate(&headers).is_err());
+    }
+
+    #[test]
+    fn invalid_ticket_or_header_in_any_field_fails_before_ticket_consumption() {
+        for value in [
+            axum::http::HeaderValue::from_static("raccess.ticket."),
+            axum::http::HeaderValue::from_bytes(&[0xff]).unwrap(),
+            format!("raccess.ticket.{}","x".repeat(4097)).parse().unwrap(),
+        ] {
+            let mut headers=HeaderMap::new();
+            headers.append("sec-websocket-protocol","raccess.business.v2, raccess.ticket.valid".parse().unwrap());
+            headers.append("sec-websocket-protocol",value);
+            assert!(super::stream_ticket_candidate(&headers).is_err());
+        }
+    }
+
+    #[test]
+    fn media_offer_checks_all_http_fields_and_requires_explicit_v2_availability() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(super::stream_media_protocol(&headers, false).unwrap(), None);
+        headers.append("sec-websocket-protocol", "raccess.business.v2".parse().unwrap());
+        headers.append("sec-websocket-protocol", "raccess.media-ws.v2".parse().unwrap());
+        assert!(super::stream_media_protocol(&headers, false).is_err());
+        assert_eq!(super::stream_media_protocol(&headers, true).unwrap(), Some(super::super::media_stream_v2::WS_PROTOCOL));
+        headers.append("sec-websocket-protocol", "raccess.media-ws.v1".parse().unwrap());
+        assert!(super::stream_media_protocol(&headers, true).is_err());
+        headers.clear();
+        headers.insert("sec-websocket-protocol", "raccess.media-ws.v1, raccess.media-ws.v2".parse().unwrap());
+        assert!(super::stream_media_protocol(&headers, true).is_err());
+        headers.insert("sec-websocket-protocol", "raccess.media-ws.v1".parse().unwrap());
+        assert_eq!(super::stream_media_protocol(&headers, false).unwrap(), Some(crate::media_wire::WS_PROTOCOL));
+        headers.append("sec-websocket-protocol", axum::http::HeaderValue::from_bytes(&[0xff]).unwrap());
+        assert!(super::stream_media_protocol(&headers, true).is_err());
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub struct EncoderSettings {
     pub fps: u32,
     /// 关键帧间隔（秒）；0 表示只按需请求 IDR。
     pub keyframe_interval_secs: u32,
+    /// Process policy from operator configuration, never from viewer options.
+    pub reference_policy_v1: u32,
 }
 
 impl Default for EncoderSettings {
@@ -33,6 +35,7 @@ impl Default for EncoderSettings {
             bitrate_bps: 4_000_000,
             fps: 20,
             keyframe_interval_secs: 2,
+            reference_policy_v1: 0,
         }
     }
 }
