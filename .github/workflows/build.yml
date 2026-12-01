@@ -147,6 +147,10 @@ jobs:
           key: native-desk-${{ matrix.platform }}-rust199-ubuntu18-video144-v3-${{ hashFiles('**/Cargo.lock', 'engine-patches/**', 'scripts/*.py', 'scripts/*.rs', 'ci/linux-build.sh', 'ci/*.py', 'ci/cross-*.sh', 'ci/triplets/**') }}-${{ github.run_id }}
           restore-keys: native-desk-${{ matrix.platform }}-rust199-ubuntu18-video144-v3-
       - uses: actions/setup-python@v5
+        if: matrix.macos
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-python@v5
         if: runner.os == 'Windows'
         with:
           python-version: '3.13'
