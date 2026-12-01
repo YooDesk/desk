@@ -100,3 +100,8 @@ SignalControl显式新版本接收一次原Native能力确认，preferred-contro
 SDK显式声明carrier-lanes.v1协商偏好，原JSONbody不变；Gateway按已授权模式从现有池扣足六槽而非提高总上限。真实Global入口→Edge目标的8MiB和64MiB TURN并发／完整回读通过；64MiB bulk双向各128MiB以上，549查询max55.4ms，视频及同业务保留，原共享1MiB/s检查通过。16资源样本最终观察进程0，原两份TURN凭据撤销确认落盘；Native整体关闭确认缺失仍待查证。
 
 Desk前端261通过1跳过；当前新候选的600秒10%长测、卡顿、真实输入／144FPS、Edge浏览器入口、WSS、角色替换及完整矩阵继续未完成，不转移旧候选通过结论。证据见docs/video-network-handoff.md头部，未部署推送。
+
+
+### 2026-12-01: standalone checkout contract tests
+
+Contract tests always validate the Desk protocol snapshot and additionally check sibling repositories when their checkouts exist. This fixes the missing sibling protocol files in Actions run 46645674406 while retaining group-workspace synchronization checks. Both contract files passed locally (27 tests); standalone checkout and full frontend suite validation recorded in the release audit.
