@@ -79,7 +79,14 @@ FFmpegVRamEncoder *ffmpeg_vram_new_encoder''')
 
 def patch_rustdesk(tree: Path):
     codec = tree / "libs/scrap/src/common/codec.rs"
-    replace(codec, "    fn latency_free(&self) -> bool;", '''    // Unsupported codecs retain the existing encoder-rebuild refresh path.
+    # The AOM adapter inserts methods between request_idr and latency_free.
+    # Recognize that final trait instead of inserting request_idr a second time.
+    marker = "    fn request_idr(&mut self) -> ResultType<bool> { Ok(false) }"
+    count = codec.read_text(encoding="utf-8").count(marker)
+    if count > 1:
+        raise RuntimeError("Duplicate encoder request_idr adapter")
+    if count == 0:
+        replace(codec, "    fn latency_free(&self) -> bool;", '''    // Unsupported codecs retain the existing encoder-rebuild refresh path.
     fn request_idr(&mut self) -> ResultType<bool> { Ok(false) }
 
     fn latency_free(&self) -> bool;''')
