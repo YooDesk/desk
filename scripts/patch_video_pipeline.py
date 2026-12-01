@@ -253,7 +253,9 @@ def patch(tree: Path) -> None:
                 else if matches!(self.codec_format, CodecFormat::VP8 | CodecFormat::VP9)''')
         if 'Shared subscriber admission happens in the capture loop.' not in text:
             text = once(text, '                if sps.has_subscribes() {', '                if sps.has_subscribes() && !self.warming_up {')
-        text = once(text, '                Ok(vf) if vf.union.is_none() => {\n                    self.repeat_no_outputs += 1;', '''                Ok(vf) if vf.union.is_none() => {
+        # The shared-input adapter rewrites the encoder calls inside this guard.
+        if 'if self.warming_up && self.repeat_no_outputs >= 3 {' not in text:
+            text = once(text, '                Ok(vf) if vf.union.is_none() => {\n                    self.repeat_no_outputs += 1;', '''                Ok(vf) if vf.union.is_none() => {
                     self.repeat_no_outputs += 1;
                     if self.warming_up && self.repeat_no_outputs >= 3 {
                         if encoder.is_hardware() { encoder.disable(); }
