@@ -243,7 +243,9 @@ def patch(tree: Path) -> None:
         }''')
         text = once(text, '        if success {\n            self.source_ready = true;', '        if success {\n            self.warming_up = false;\n            self.source_ready = true;')
         text = once(text, '        let spf = spf.max(Duration::from_secs(1) / MAX_REPEAT_FPS);', '        let requested_spf = spf;\n        let spf = spf.max(Duration::from_secs(1) / MAX_REPEAT_FPS);')
-        text = once(text, '                let interval = if matches!(self.codec_format, CodecFormat::VP8 | CodecFormat::VP9)', '''                #[cfg(all(windows, feature = "vram"))]
+        # The later shared-input adapter changes this call; recognize its final form on reapplication.
+        if "let drain_texture = self.has_texture && !encoder.as_encoder().latency_free()" not in text:
+            text = once(text, '                let interval = if matches!(self.codec_format, CodecFormat::VP8 | CodecFormat::VP9)', '''                #[cfg(all(windows, feature = "vram"))]
                 let drain_texture = self.has_texture && !encoder.latency_free() && self.repeat_output_counter == 0;
                 #[cfg(not(all(windows, feature = "vram")))]
                 let drain_texture = false;
