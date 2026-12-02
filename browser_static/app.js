@@ -567,6 +567,8 @@
   var mediaRecoveryController = null;
   var mediaDisabled = false;
   var mediaUpgradeAttempted = false;
+  var mediaUpgradeRetryAt = 0;
+  var mediaUpgradeRetryDelay = 500;
   var mediaTransportGeneration = 0;
   function syncMediaGeneration() {
     var generation = Number(WebSocket.mediaGeneration || 0);
@@ -574,6 +576,8 @@
       mediaTransportGeneration = generation;
       mediaDisabled = false;
       mediaUpgradeAttempted = false;
+      mediaUpgradeRetryAt = 0;
+      mediaUpgradeRetryDelay = 500;
     }
   }
   function disableMediaCarrier(stream) {
@@ -1021,6 +1025,7 @@
   function maybeUpgradeMediaStream() {
     syncMediaGeneration();
     if (!connectionWanted || !state.mediaReopenSupported || mediaDisabled || mediaUpgradeAttempted || mediaRecoveryController ||
+        performance.now() < mediaUpgradeRetryAt ||
         !state.stream || state.stream.media || state.stream.readyState !== WebSocket.OPEN ||
         !state.stream.deskFirstDecoded ||
         typeof state.stream.abort !== 'function' ||
@@ -1085,6 +1090,7 @@
     var deadline = setTimeout(function () { controller.abort(); }, 4500);
     var previous = state.stream;
     var business = state.sessionId;
+    var mediaGeneration = mediaTransportGeneration;
     function failed() {
       if (!controller.signal.aborted && generation === connectionGeneration) { restartConnection(true, 'media_fallback_failed'); }
       else if (generation === connectionGeneration && connectionWanted) { restartConnection(true, 'media_fallback_timeout'); }
@@ -1097,6 +1103,10 @@
     prepared.then(function (ticket) {
       controller.signal.throwIfAborted();
       ensureGeneration(generation);
+      if (preferMedia && state.stream === previous && previous?.readyState === WebSocket.OPEN &&
+          WebSocket.mediaAvailable !== true) {
+        throw new Error('media carrier unavailable after ticket preparation');
+      }
       state.stream = null;
       state.videoRecovering = true;
       resetDecoder();
@@ -1113,6 +1123,11 @@
     }).catch(function (error) {
       if (preferMedia && generation === connectionGeneration && connectionWanted && state.stream === previous &&
           previous?.readyState === WebSocket.OPEN && error.status !== 401 && error.status !== 403) {
+        if (mediaGeneration === mediaTransportGeneration) {
+          mediaUpgradeAttempted = false;
+          mediaUpgradeRetryAt = performance.now() + mediaUpgradeRetryDelay;
+          mediaUpgradeRetryDelay = Math.min(mediaUpgradeRetryDelay * 2, 10000);
+        }
         traceMediaRecovery('upgrade_preparation_failed', previous);
         return;
       }

@@ -11,6 +11,7 @@ const tick=()=>new Promise(setImmediate);
 
 function fixture({automaticClose=true,open,prepare}={}){
   const calls=[],restarts=[],timers=new Set(),input=new AbortController();
+  let clockOffset=0;
   class Stream extends EventTarget{
     readyState=1;media=false;deskFirstDecoded=true;url='wss://example.test/desk/stream';closes=0;
     close(){this.closes++;this.readyState=2;if(automaticClose)this.finish();}
@@ -20,8 +21,9 @@ function fixture({automaticClose=true,open,prepare}={}){
   const original=new Stream(),events={},state={stream:original,sessionId:'original',events,inputController:input,
     mediaReopenSupported:true};
   const scope=vm.createContext({state,WebSocket:{OPEN:1,CLOSED:3,mediaAvailable:false},
-    AbortController,AbortSignal,performance,connectionWanted:true,connectionGeneration:4,mediaDisabled:false,
-    mediaUpgradeAttempted:false,mediaTransportGeneration:0,mediaRecoveryController:null,window:Object.assign(new EventTarget(),{__yoodeskDesk:{}}),
+    AbortController,AbortSignal,performance:{now:()=>performance.now()+clockOffset},connectionWanted:true,connectionGeneration:4,mediaDisabled:false,
+    mediaUpgradeAttempted:false,mediaUpgradeRetryAt:0,mediaUpgradeRetryDelay:500,
+    mediaTransportGeneration:0,mediaRecoveryController:null,window:Object.assign(new EventTarget(),{__yoodeskDesk:{}}),
     setTimeout(fn,ms){const id=setTimeout(fn,ms);timers.add(id);return id;},
     clearTimeout(id){timers.delete(id);clearTimeout(id);},resetDecoder(){},
     ensureGeneration(generation){if(generation!==scope.connectionGeneration)throw new DOMException('stale','AbortError');},
@@ -34,7 +36,7 @@ function fixture({automaticClose=true,open,prepare}={}){
       state.stream=next;
     }});
   vm.runInContext(source.slice(generationStart,generationEnd)+source.slice(start,end),scope);
-  return {scope,state,original,events,input,calls,restarts,timers};
+  return {scope,state,original,events,input,calls,restarts,timers,advanceClock(ms){clockOffset+=ms;}};
 }
 
 test('reliable first picture stays until late media is available, then upgrades the same business',async()=>{
@@ -99,13 +101,36 @@ test('slow upgrade authorization keeps the original picture until its ticket is 
   assert.equal(f.state.sessionId,'original');assert.equal(f.restarts.length,0);
 });
 
-test('failed upgrade authorization retains the working picture and does not retry the same generation',async()=>{
+test('media loss during ticket preparation keeps the working reliable picture',async()=>{
+  let release;
+  const f=fixture({prepare:()=>new Promise(resolve=>{release=resolve;})});
+  f.scope.WebSocket.mediaAvailable=true;f.scope.WebSocket.mediaGeneration=1;
+  f.scope.maybeUpgradeMediaStream();
+  f.scope.WebSocket.mediaAvailable=false;
+  release({ticket:'late-ticket'});
+  await tick();
+  assert.equal(f.state.stream,f.original);
+  assert.equal(f.original.closes,0);
+  assert.equal(f.calls.length,0);
+  assert.equal(f.restarts.length,0);
+});
+
+test('temporary ticket failure retains the working picture and retries the same generation after backoff',async()=>{
   let attempts=0;
-  const f=fixture({prepare:async()=>{attempts++;throw new Error('authorization transport unavailable');}});
+  const f=fixture({prepare:async()=>{
+    if(++attempts===1)throw new Error('authorization transport unavailable');
+    return {ticket:'recovered-ticket'};
+  }});
   f.scope.WebSocket.mediaAvailable=true;f.scope.WebSocket.mediaGeneration=1;
   f.scope.maybeUpgradeMediaStream();await tick();f.scope.maybeUpgradeMediaStream();await tick();
   assert.equal(attempts,1);assert.equal(f.original.closes,0);assert.equal(f.state.stream,f.original);
   assert.equal(f.calls.length,0);assert.equal(f.restarts.length,0);assert.equal(f.timers.size,0);
+  f.advanceClock(500);
+  f.scope.maybeUpgradeMediaStream();await tick();
+  assert.equal(attempts,2);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.state.stream.media,true);
+  assert.equal(f.state.sessionId,'original');
 });
 
 test('media loss consumes its prepared recovery ticket once without another authorization wait',async()=>{
