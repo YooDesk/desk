@@ -89,3 +89,8 @@ frontend transport/rtc.js接入可选carrierLane与新增carrier-lane-bootstrap.
 # 2026-11-30 协商偏好与TURN资源绑定
 
 浏览器negotiateSession新增可选版本化header，默认无header，body／grant形状不变；Viewer从已授权协商偏好进入三角色。七仓TURN admission契约表对齐，实际Edge目标8／64MiB通过范围和缺失门槛见PROGRESS.md及交接，无插件C ABI变更或发布部署。
+
+
+## 2026-12-02: Desk business selection and outer carrier approval
+
+Shared SDK now receives the current pathname separately from productID. The lane wrapper opts out of legacy inner initial mixed probing; existing authoritative outer selection owns fresh TURN/WSS approval. No wire format, grant, quota, timeout or legacy resume default changed. Actual bounded recovery tests and unsupported whole-group rotation are recorded in PROGRESS.
