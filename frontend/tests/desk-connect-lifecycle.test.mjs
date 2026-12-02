@@ -43,6 +43,11 @@ test('Desk heartbeat uses authenticated events while the video writer is busy',(
   tick();
   assert.equal(sent[0].type,'ping');assert.equal(restarts,0);
   now=9001;tick();assert.equal(restarts,1,'the original eight-second heartbeat deadline remains enforced');
+  context.WebSocket.resumable=true;
+  now=61000;tick();assert.equal(restarts,1,'carrier recovery can outlast the original heartbeat deadline');
+  context.lastPong=now;
+  now=76001;tick();assert.equal(restarts,1,'a pong after recovery resets the deadline');
+  now=136001;tick();assert.equal(restarts,2,'the resumable heartbeat still has a deadline');
 });
 
 test('events setup waits for open and cancellation closes only its socket',async()=>{

@@ -1859,7 +1859,9 @@
         (diagnostic.decodeMs == null ? '—' : diagnostic.decodeMs.toFixed(1)) + ' ms';
     }
     if (state.stream && state.stream.readyState === WebSocket.OPEN) {
-      if (now - lastPong > 8000) { restartConnection(true, 'pong_timeout'); return; }
+      // Allow up to 60s for carrier stall detection and 15s for the first WSS recovery attempt.
+      var pongTimeout = WebSocket.resumable === true ? 75000 : 8000;
+      if (now - lastPong > pongTimeout) { restartConnection(true, 'pong_timeout'); return; }
       if (connectorAccess && !transportRecoveryCleared && streamOpenedAt !== null &&
           now - streamOpenedAt >= 30000 && state.hasVideoFrame) {
         transportRecoveryCleared = true;
