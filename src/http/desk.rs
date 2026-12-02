@@ -1049,13 +1049,7 @@ pub async fn stream_ws(
         .max_frame_size(16 << 20)
         .on_upgrade(move |socket| async move {
             // A failed HTTP upgrade must never count as an attached viewer.
-            let (receiver, exclusive) = if media_v2 {
-                let Ok((receiver,guard)) = session.subscribe_frames_v2() else {return;};
-                (receiver,Some(guard))
-            } else {
-                let Ok(receiver) = session.subscribe_frames() else {return;};
-                (receiver,None)
-            };
+            let Ok((receiver, exclusive)) = session.subscribe_frames_reopen(media_v2, media_v2_enabled).await else { return; };
             let cursors = session.subscribe_cursors();
             let (audio, format) = session.subscribe_audio();
             if media_v2 {
@@ -1071,6 +1065,9 @@ pub async fn stream_ws(
                 _ = run_stream(socket, session.clone(), receiver, cursors, audio, format, media) => {}
             } }
             drop(exclusive);
+            session.notify_stream_retired();
+            // An older stream's timer must not reclaim a later handover gap.
+            let Some(idle_generation) = session.idle_stream_generation() else { return; };
             // V2能力可能晚于可靠首图就绪；两种载体之间的升级也需要重订阅宽限。
             // 只延迟无流回收，不延长授权/租期，显式关闭和撤权仍立即生效。
             // 未启用V2时，旧可靠流仍按原路径回收。
@@ -1078,7 +1075,7 @@ pub async fn stream_ws(
             // 页面卸载时DELETE可能丢失或恰遇CSRF轮换；流断开由服务端回收。
             // 关闭包含原生I/O，不能阻塞Tokio网络线程。
             if let Err(error) =
-                tokio::task::spawn_blocking(move || session.close_if_no_streams()).await
+                tokio::task::spawn_blocking(move || session.close_idle_stream_generation(idle_generation)).await
             {
                 tracing::error!(%error, "断流后的desk资源回收任务失败");
             }

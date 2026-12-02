@@ -10,7 +10,7 @@ function fixture(){
   const gate=new Promise(resolve=>release=resolve),posted=new Promise(resolve=>entered=resolve);
   const state={sessionId:null,stream:null,readonly:false,capabilities:{pointer:true,keyboard:true}};
   let serial=0;
-  const context=vm.createContext({state,api:'/desk',window:{},navigator:{onLine:true},AbortController,AbortSignal,DOMException,Promise,performance,
+  const context=vm.createContext({state,api:'/desk',window:new EventTarget(),navigator:{onLine:true},AbortController,AbortSignal,DOMException,Promise,performance,
     connectorAccess:false, document:{documentElement:{dataset:{}}},location:{pathname:'/desk/',href:'https://device.example/desk/',reload(){reloads++;}},
     viewerRecoveryTransport:null, viewerRecoveryCredential:'',
     viewerEntryFetch:async()=>({ok:true,headers:{get:()=> 'text/html'}}),

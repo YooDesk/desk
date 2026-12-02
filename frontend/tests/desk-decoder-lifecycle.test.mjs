@@ -16,7 +16,7 @@ function fixture(){
   }
   const window={VideoDecoder:Decoder};
   const scope=vm.createContext({state,window,canvas:{},fitStage(){},
-    ctx:{drawImage(){}},performance,recordVideoOutput(){},focusDeskKeyboard(){},el:()=>({}),
+    ctx:{drawImage(){}},performance,recordVideoOutput(){},traceMediaRecovery(){},focusDeskKeyboard(){},el:()=>({}),
     resetDecoder(){state.decoderGeneration++;state.decoder=null;},
     videoConfig:(frame,format)=>frame.length ? {codec:format==='hevc'?'hev1.1.6.L120.B0':'avc1.640028'} : null,
     say:message=>messages.push(message),refreshVideo:()=>refreshes++,WebSocket:{OPEN:1},AbortSignal,api:'/desk',

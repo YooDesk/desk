@@ -35,6 +35,7 @@ pub type AudioSubscription = (broadcast::Receiver<Arc<Vec<u8>>>, Option<Arc<Vec<
 /// 采集轮询超时；超时表示画面无变化，不产生帧。
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(120);
 const STREAM_ATTACH_TIMEOUT: Duration = Duration::from_secs(30);
+const EXCLUSIVE_STREAM_BUSY: &str = "exclusive video stream already attached";
 
 /// 默认会话上限：本机单用户场景，限制并发采集占用。
 pub const DEFAULT_MAX_SESSIONS: usize = 5;
@@ -54,6 +55,7 @@ struct Runtime {
     stream_available: bool,
     target_authentication: TargetAuthentication,
     closed_reason: Option<String>,
+    stream_generation: u64,
 }
 
 impl Runtime {
@@ -64,6 +66,7 @@ impl Runtime {
             stream_available: false,
             target_authentication: TargetAuthentication::Unknown,
             closed_reason: None,
+            stream_generation: 0,
         }
     }
 
@@ -93,6 +96,7 @@ pub struct DeskSession {
     frames: broadcast::Sender<Arc<Vec<u8>>>,
     frame_references: crate::desk::video_reference::FrameReferences,
     exclusive_video: AtomicBool,
+    stream_changes: tokio::sync::Notify,
     /// 光标消息（`hbb.Message.cursor_data`/`cursor_position`），与帧共用同一 WS。
     cursors: broadcast::Sender<Arc<Vec<u8>>>,
     /// 请求采集线程发送一次关键帧快照（新观众需要可解码的起始帧）。
@@ -175,7 +179,10 @@ impl SnapshotSource for DeskSession {
 
 pub(crate) struct ExclusiveVideoStream(Arc<DeskSession>);
 impl Drop for ExclusiveVideoStream {
-    fn drop(&mut self) { self.0.exclusive_video.store(false,Ordering::Release); }
+    fn drop(&mut self) {
+        self.0.exclusive_video.store(false,Ordering::Release);
+        self.0.stream_changes.notify_waiters();
+    }
 }
 
 impl DeskSession {
@@ -535,10 +542,42 @@ impl DeskSession {
         Ok((receiver,Arc::new(ExclusiveVideoStream(self.clone()))))
     }
 
+    /// 重订阅只等待旧独占流真实释放；不提前占用订阅，不延长授权。
+    pub(crate) async fn subscribe_frames_reopen(self: &Arc<Self>, exclusive: bool, reopen: bool)
+        -> Result<(broadcast::Receiver<Arc<Vec<u8>>>, Option<Arc<ExclusiveVideoStream>>), ApiError>
+    {
+        let deadline = tokio::time::sleep(Duration::from_millis(500));
+        tokio::pin!(deadline);
+        loop {
+            let changed = self.stream_changes.notified();
+            tokio::pin!(changed);
+            let _ = changed.as_mut().enable();
+            let result = if exclusive {
+                self.subscribe_frames_v2().map(|(receiver, guard)| (receiver, Some(guard)))
+            } else {
+                self.subscribe_frames().map(|receiver| (receiver, None))
+            };
+            match result {
+                Ok(subscription) => return Ok(subscription),
+                Err(error) => {
+                    if !reopen || error.message != EXCLUSIVE_STREAM_BUSY { return Err(error); }
+                    tokio::select! {
+                        biased;
+                        _ = self.closed() => return Err(ApiError::new(409, codes::STATE_CONFLICT, "stream is not available")),
+                        _ = &mut deadline => return Err(error),
+                        _ = &mut changed => {}
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn notify_stream_retired(&self) { self.stream_changes.notify_waiters(); }
+
     fn subscribe_frames_mode(&self, exclusive: bool) -> Result<broadcast::Receiver<Arc<Vec<u8>>>, ApiError> {
-        let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         if self.exclusive_video.load(Ordering::Acquire) || (exclusive && self.frames.receiver_count() != 0) {
-            return Err(ApiError::new(409,codes::STATE_CONFLICT,"exclusive video stream already attached"));
+            return Err(ApiError::new(409,codes::STATE_CONFLICT,EXCLUSIVE_STREAM_BUSY));
         }
         if !runtime.stream_available {
             return Err(ApiError::new(
@@ -547,6 +586,8 @@ impl DeskSession {
                 "stream is not available",
             ));
         }
+        runtime.stream_generation = runtime.stream_generation.checked_add(1)
+            .ok_or_else(|| ApiError::new(409, codes::STATE_CONFLICT, "stream generation exhausted"))?;
         let receiver = self.frames.subscribe();
         if exclusive { self.exclusive_video.store(true,Ordering::Release); }
         // 与最后订阅者退出后的关闭判断共用runtime锁，避免检查后新订阅被误关。
@@ -560,6 +601,17 @@ impl DeskSession {
     /// 最后一条画面流退出后释放采集/输入；events连接不延长业务生命周期。
     pub fn close_if_no_streams(&self) {
         self.close_when("stream_disconnected", true);
+    }
+
+    /// Only a currently idle subscription generation may start a cleanup grace period.
+    pub(crate) fn idle_stream_generation(&self) -> Option<u64> {
+        let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        (self.frames.receiver_count() == 0 && !runtime.state.is_terminal())
+            .then_some(runtime.stream_generation)
+    }
+
+    pub(crate) fn close_idle_stream_generation(&self, generation: u64) {
+        self.close_when_generation("stream_disconnected", true, Some(generation));
     }
 
     /// Wait for a terminal session, including one closed before subscription.
@@ -661,8 +713,15 @@ impl DeskSession {
     }
 
     fn close_when(&self, reason: &str, only_without_streams: bool) {
+        self.close_when_generation(reason, only_without_streams, None);
+    }
+
+    fn close_when_generation(&self, reason: &str, only_without_streams: bool, generation: Option<u64>) {
         let (changed, revision) = {
             let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if generation.is_some_and(|value| value != runtime.stream_generation) {
+                return;
+            }
             if only_without_streams && self.frames.receiver_count() != 0 {
                 return;
             }
@@ -979,6 +1038,7 @@ impl DeskSessionManager {
             frames: frame_tx,
             frame_references:Default::default(),
             exclusive_video: AtomicBool::new(false),
+            stream_changes: tokio::sync::Notify::new(),
             cursors: cursor_tx,
             keyframe_requests: keyframe_tx,
             cursor_requests: cursor_request_tx,
@@ -2033,6 +2093,7 @@ mod tests {
             .unwrap();
         // 此处只测试已就绪状态下的订阅/关闭锁序，不启动真实采集。
         *session.runtime.lock().unwrap() = Runtime::new();
+        session.closed.send_replace(false);
         session.runtime.lock().unwrap().transition(SessionStateKind::TransportReady,true);
         let legacy = session.subscribe_frames().unwrap();
         assert!(session.subscribe_frames_v2().is_err());
@@ -2048,9 +2109,30 @@ mod tests {
         // An SDK operation retains the same lease after its WS is canceled.
         assert!(session.subscribe_frames().is_err());
         assert!(session.subscribe_frames_v2().is_err());
+        let reopening = session.clone();
+        let waiter = tokio::spawn(async move { reopening.subscribe_frames_reopen(false, true).await });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished(), "reopening must wait for real SDK ownership release");
         drop(operation_guard);
-        let legacy = session.subscribe_frames().unwrap();
+        let (legacy, no_exclusive_guard) = tokio::time::timeout(Duration::from_secs(2), waiter).await.unwrap().unwrap().unwrap();
+        assert!(no_exclusive_guard.is_none());
+        let duplicate = session.subscribe_frames_reopen(true, true).await;
+        assert!(duplicate.is_err(), "a bounded wait must not steal a live subscription");
+        assert!(!session.runtime.lock().unwrap().state.is_terminal());
+        assert!(session.idle_stream_generation().is_none());
         drop(legacy);
+        let retired_generation = session.idle_stream_generation().unwrap();
+        let replacement = session.subscribe_frames().unwrap();
+        session.close_idle_stream_generation(retired_generation);
+        assert!(!session.runtime.lock().unwrap().state.is_terminal());
+        drop(replacement);
+        // A previous five-second timer can fire in a subsequent handover gap.
+        session.close_idle_stream_generation(retired_generation);
+        assert!(!session.runtime.lock().unwrap().state.is_terminal());
+        let current_generation = session.idle_stream_generation().unwrap();
+        assert_ne!(current_generation, retired_generation);
+        session.close_idle_stream_generation(current_generation);
+        assert!(session.runtime.lock().unwrap().state.is_terminal());
         for _ in 0..128 {
             *session.runtime.lock().unwrap() = Runtime::new();
             session
@@ -2080,6 +2162,18 @@ mod tests {
             );
             drop(receiver);
         }
+        *session.runtime.lock().unwrap() = Runtime::new();
+        session.closed.send_replace(false);
+        session.runtime.lock().unwrap().transition(SessionStateKind::TransportReady, true);
+        let (held, guard) = session.subscribe_frames_v2().unwrap();
+        let reopening = session.clone();
+        let waiter = tokio::spawn(async move { reopening.subscribe_frames_reopen(false, true).await });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        session.close("revoked");
+        let denied = tokio::time::timeout(Duration::from_millis(250), waiter).await.unwrap().unwrap();
+        assert!(denied.is_err(), "revocation must interrupt a pending handover immediately");
+        drop((held, guard));
     }
 
     #[test]

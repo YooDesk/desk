@@ -1,3 +1,5 @@
+Historical baseline before carrier-lanes.switch.v1. The current whole-group switching implementation and 30-minute acceptance are recorded in [the switchable carrier report](switchable-carrier-validation-20261202.md).
+
 # Desk 新协议默认选择修复与定向验收
 
 已修复品牌ID与业务类型混淆导致的默认选择错误，并完成下列实际运行检查。**新协议整组在STUN/TURN/WSS之间频繁同会话互切不受当前实现支持，不能验收通过；本报告不把单次交互恢复当作该项通过。**

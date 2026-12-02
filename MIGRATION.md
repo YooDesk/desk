@@ -94,3 +94,9 @@ frontend transport/rtc.js接入可选carrierLane与新增carrier-lane-bootstrap.
 ## 2026-12-02: Desk business selection and outer carrier approval
 
 Shared SDK now receives the current pathname separately from productID. The lane wrapper opts out of legacy inner initial mixed probing; existing authoritative outer selection owns fresh TURN/WSS approval. No wire format, grant, quota, timeout or legacy resume default changed. Actual bounded recovery tests and unsupported whole-group rotation are recorded in PROGRESS.
+
+## 2026-12-02: WSS-first switchable carriers
+
+Added immediate media-generation publication, decoded-picture promotion fences, scoped one-use recovery ticket preparation, and subscription-generation cleanup fences. The server waits at most 500ms for actual old exclusive/SDK ownership release and immediately interrupts on revocation. Engine library tests: 214 passed, 10 existing conditional ignored; actual host DLL proxy regression passed.
+
+Reuses YCR1 ACK/replay/deduplication and yamux; no replacement reliability algorithm. The optional carrier-lanes.switch.v1 requires base and resume capabilities. Historical v1 protocol assets remain unchanged. New schemas/vectors and the switch-specific RPC wrapper are separate files. See protocol/carrier-lanes-switch-v1.md for authorization, bounded lifecycle and API details. Current validation and environment limits are recorded in PROGRESS.md.

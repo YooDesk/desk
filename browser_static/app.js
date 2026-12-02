@@ -567,6 +567,19 @@
   var mediaRecoveryController = null;
   var mediaDisabled = false;
   var mediaUpgradeAttempted = false;
+  var mediaTransportGeneration = 0;
+  function syncMediaGeneration() {
+    var generation = Number(WebSocket.mediaGeneration || 0);
+    if (Number.isSafeInteger(generation) && generation > 0 && generation !== mediaTransportGeneration) {
+      mediaTransportGeneration = generation;
+      mediaDisabled = false;
+      mediaUpgradeAttempted = false;
+    }
+  }
+  function disableMediaCarrier(stream) {
+    mediaDisabled = true;
+    mediaTransportGeneration = Number(stream?.mediaCarrierGeneration || WebSocket.mediaGeneration || 0);
+  }
   var reconnectTimer;
   var retryDelay = 500;
   var restartAt = 0;
@@ -877,10 +890,17 @@
       state.stats.ping = null;
     }
   }
-  async function openStream(url, generation, signal, reliableOnly) {
+  async function requestStreamTicket(signal) {
+    traceMediaRecovery('ticket_start');
     var ticket = await request('POST', api + '/sessions/' + state.sessionId + '/stream-tickets/', {channel: 'stream', protocols: ['h264s']}, signal);
+    traceMediaRecovery('ticket_ready');
+    return ticket;
+  }
+  async function openStream(url, generation, signal, reliableOnly, preparedTicket) {
+    var ticket = preparedTicket || await requestStreamTicket(signal);
     ensureGeneration(generation);
     var protocols = ['raccess.business.v2', 'raccess.ticket.' + ticket.ticket];
+    syncMediaGeneration();
     if (!reliableOnly && !mediaDisabled && WebSocket.mediaAvailable === true) {
       protocols.unshift(WebSocket.mediaVersion === 2 || ['dependency2', 'dependency2-expiry2000'].indexOf(new URLSearchParams(location.search).get('media_profile')) >= 0 ? 'raccess.media-ws.v2' : 'raccess.media-ws.v1');
       if (protocols[0] === 'raccess.media-ws.v2' && WebSocket.mediaResetFence === 1) {
@@ -944,6 +964,11 @@
         opened = true;
         var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
         diagnostic.mediaLane = ws.media === true;
+        diagnostic.mediaCarrierGeneration = ws.mediaCarrierGeneration || 0;
+        traceMediaRecovery('stream_open', ws);
+        if (ws.media && state.mediaReopenSupported && WebSocket.mediaGeneration > 0) {
+          primeStreamRecoveryTicket(ws, generation, signal);
+        }
         lastPong = streamOpenedAt = performance.now();
         setStatus('已连接', 'active');
         updateReadonlyControl();
@@ -965,7 +990,7 @@
       if (ws.media && !reliableOnly && !signal.aborted && generation === connectionGeneration && state.stream === ws) {
         var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
         diagnostic.mediaFallbacks = (diagnostic.mediaFallbacks || 0) + 1;
-        mediaDisabled = true;
+        disableMediaCarrier(ws);
         state.stream = null; ws.close(); resetDecoder();
         // 每次取得新票据，只重开视频流；不删除业务会话或重放输入/文件。
         return openStream(url, generation, signal, true);
@@ -994,15 +1019,60 @@
   }
 
   function maybeUpgradeMediaStream() {
+    syncMediaGeneration();
     if (!connectionWanted || !state.mediaReopenSupported || mediaDisabled || mediaUpgradeAttempted || mediaRecoveryController ||
         !state.stream || state.stream.media || state.stream.readyState !== WebSocket.OPEN ||
+        !state.stream.deskFirstDecoded ||
         typeof state.stream.abort !== 'function' ||
         WebSocket.mediaAvailable !== true) { return; }
     recoverMediaStream(state.stream.url, connectionGeneration, true);
   }
 
+  function traceMediaRecovery(phase, stream) {
+    var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
+    var timeline = diagnostic.mediaTimeline = diagnostic.mediaTimeline || [];
+    if (timeline.length >= 64) { timeline.shift(); }
+    timeline.push({phase: phase, atMs: performance.now(), media: stream?.media === true,
+      carrierGeneration: stream?.mediaCarrierGeneration || 0, publishedGeneration: WebSocket.mediaGeneration || 0,
+      failure: stream?.mediaFailureReason || null});
+  }
+
+  function primeStreamRecoveryTicket(stream, generation, signal) {
+    if (stream.deskRecoveryTicket) { return; }
+    var business = state.sessionId;
+    var issuedAt = performance.now();
+    var entry = stream.deskRecoveryTicket = {generation: generation, active: true, ticket: null, validUntil: 0};
+    // One speculative ticket per physical media stream; never persist or log it.
+    requestStreamTicket(AbortSignal.any([signal, AbortSignal.timeout(2000)])).then(function (ticket) {
+      if (!entry.active || generation !== connectionGeneration || state.sessionId !== business) { return; }
+      var remaining = Date.parse(ticket.expires_at) - Date.now() - 1000;
+      if (!Number.isFinite(remaining) || remaining <= 0) { return; }
+      entry.validUntil = Math.min(issuedAt + 25000, performance.now() + remaining);
+      entry.ticket = ticket;
+      traceMediaRecovery('recovery_ticket_ready', stream);
+    }).catch(function (error) {
+      entry.active = false;
+      traceMediaRecovery('recovery_ticket_failed', stream);
+      if ((error.status === 401 || error.status === 403) && generation === connectionGeneration &&
+          connectionWanted && state.stream === stream) { restartConnection(true, 'media_ticket_authorization_failed'); }
+    });
+  }
+
+  function takeStreamRecoveryTicket(stream, generation) {
+    var entry = stream?.deskRecoveryTicket;
+    if (!entry) { return null; }
+    stream.deskRecoveryTicket = null;
+    entry.active = false;
+    return entry.generation === generation && entry.validUntil > performance.now() ? entry.ticket : null;
+  }
+
   function recoverMediaStream(url, generation, preferMedia) {
     if (mediaRecoveryController || !connectionWanted || generation !== connectionGeneration) { return; }
+    // A prepared replacement can take over directly; going through reliable
+    // video first would discard two decoders and reopen the same stream twice.
+    if (!preferMedia && state.stream?.media && WebSocket.mediaAvailable === true &&
+        WebSocket.mediaGeneration > (state.stream.mediaCarrierGeneration || 0)) { preferMedia = true; }
+    traceMediaRecovery(preferMedia ? 'upgrade_start' : 'fallback_start', state.stream);
     var controller = mediaRecoveryController = new AbortController();
     var diagnostic = window.__yoodeskDesk = window.__yoodeskDesk || {};
     if (preferMedia) {
@@ -1010,32 +1080,45 @@
       diagnostic.mediaUpgradeAttempts = (diagnostic.mediaUpgradeAttempts || 0) + 1;
     } else {
       diagnostic.mediaFallbacks = (diagnostic.mediaFallbacks || 0) + 1;
-      mediaDisabled = true;
+      disableMediaCarrier(state.stream);
     }
     var deadline = setTimeout(function () { controller.abort(); }, 4500);
     var previous = state.stream;
     var business = state.sessionId;
-    state.stream = null;
-    state.videoRecovering = true;
-    resetDecoder();
     function failed() {
       if (!controller.signal.aborted && generation === connectionGeneration) { restartConnection(true, 'media_fallback_failed'); }
       else if (generation === connectionGeneration && connectionWanted) { restartConnection(true, 'media_fallback_timeout'); }
     }
-    var retired = preferMedia ? retireMediaStream(previous, controller.signal) : Promise.resolve();
-    retired.then(function () {
+    // Prepare authorization while the current reliable picture still flows.
+    // Retiring it before a slow ticket request unnecessarily lengthens the gap.
+    var spareTicket = takeStreamRecoveryTicket(previous, generation);
+    var prepared = spareTicket ? Promise.resolve(spareTicket) :
+      preferMedia ? requestStreamTicket(controller.signal) : Promise.resolve(null);
+    prepared.then(function (ticket) {
       controller.signal.throwIfAborted();
       ensureGeneration(generation);
-      return openStream(url, generation, controller.signal, !preferMedia);
+      state.stream = null;
+      state.videoRecovering = true;
+      resetDecoder();
+      return (preferMedia ? retireMediaStream(previous, controller.signal) : Promise.resolve()).then(function () {
+        controller.signal.throwIfAborted();
+        ensureGeneration(generation);
+        return openStream(url, generation, controller.signal, !preferMedia, ticket);
+      });
     }).then(function () {
       if (preferMedia && generation === connectionGeneration && state.stream?.media) {
         diagnostic.mediaUpgrades = (diagnostic.mediaUpgrades || 0) + 1;
         diagnostic.mediaUpgradePreservedBusiness = state.sessionId === business;
       }
     }).catch(function (error) {
+      if (preferMedia && generation === connectionGeneration && connectionWanted && state.stream === previous &&
+          previous?.readyState === WebSocket.OPEN && error.status !== 401 && error.status !== 403) {
+        traceMediaRecovery('upgrade_preparation_failed', previous);
+        return;
+      }
       if (preferMedia && !controller.signal.aborted && generation === connectionGeneration && connectionWanted &&
           error.status !== 401 && error.status !== 403) {
-        mediaDisabled = true;
+        disableMediaCarrier(state.stream);
         diagnostic.mediaFallbacks = (diagnostic.mediaFallbacks || 0) + 1;
         var stream = state.stream; state.stream = null;
         if (stream) { stream.close(); }
@@ -1043,10 +1126,14 @@
       }
       failed();
     }).finally(function () {
+      traceMediaRecovery('recovery_end', state.stream);
       clearTimeout(deadline);
       if (mediaRecoveryController === controller) { mediaRecoveryController = null; }
+      if (connectionWanted && generation === connectionGeneration) { maybeUpgradeMediaStream(); }
     });
   }
+
+  window.addEventListener('transportmediachange', maybeUpgradeMediaStream);
 
   // protobuf 编码字段保留实际格式；不按字节前缀猜成 H.264。
   function readVarint(bytes, offset) {
@@ -1595,6 +1682,9 @@
           state.submitted.delete(pts);
           var __obs = window.__yoodeskDesk = window.__yoodeskDesk || {};
           __obs.decodedFrames = (__obs.decodedFrames || 0) + 1;
+          if (!stream.deskFirstDecoded) { stream.deskFirstDecoded = true; traceMediaRecovery('first_decoded', stream); }
+          __obs.decodedMediaLane = stream.media === true;
+          __obs.decodedMediaCarrierGeneration = stream.mediaCarrierGeneration || 0;
           __obs.lastDecodedPts = pts;
           __obs.decodeMs = submitted === undefined ? null : performance.now() - submitted;
           state.stats.frames += 1;
@@ -1609,6 +1699,9 @@
             stream.send(JSON.stringify({type: 'video_received', pts: pts}));
             if (typeof stream.mediaDecoded === 'function') { stream.mediaDecoded(); }
           }
+          // An opened fallback is not yet a picture. Never retire it for a
+          // prepared peer until decoded progress has broken the handover gap.
+          if (!stream.media && WebSocket.mediaAvailable === true) { queueMicrotask(maybeUpgradeMediaStream); }
         } finally { frame.close(); }
       },
       error: function (error) {
@@ -1768,6 +1861,7 @@
   }, 1000);
 
   function teardown() {
+    window.removeEventListener('transportmediachange', maybeUpgradeMediaStream);
     // 关闭时取消旧输入 HTTP，新会话不必等待旧请求的网络超时。
     if (state.inputController) { state.inputController.abort(); state.inputController = null; }
     state.inputVersion += 1;

@@ -32,7 +32,7 @@ test('only consuming streams borrow bounded receive credit and slow bodies retai
 
 test('resumable senders share a bounded spare and return it on close and ACK', () => {
   const senders = Array.from(
-    { length: 10 },
+    { length: 64 },
     () =>
       new ResumableCarrier(
         () => {},
@@ -47,9 +47,9 @@ test('resumable senders share a bounded spare and return it on close and ACK', (
       total += block.length;
       sent += block.length;
     }
-    assert(sent >= 262144 && sent <= 4 * 1024 * 1024);
+    assert(sent >= 262144 && sent <= 1024 * 1024);
   }
-  assert(total <= 10 * 262144 + 32 * 1024 * 1024);
+  assert(total <= senders.length * 262144 + 32 * 1024 * 1024);
   for (const sender of senders) sender.close();
   const sender = new ResumableCarrier(
     () => {},
@@ -57,7 +57,7 @@ test('resumable senders share a bounded spare and return it on close and ACK', (
   );
   let size = 0;
   while (sender.write(block)) size += block.length;
-  assert.equal(size, 4 * 1024 * 1024);
+  assert.equal(size, 1024 * 1024);
   const link = sender.attach(() => true);
   link.flush();
   const ack = new Uint8Array(11);

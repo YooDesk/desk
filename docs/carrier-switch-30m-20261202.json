@@ -1,0 +1,360 @@
+{
+  "scope": "Windows x64 controlled local real desktop; four new-protocol routes, frequent three-path rotation during exact-byte bilateral files",
+  "credential_fixture": "same-source lab-capacity Native using isolated DPAPI, not the standard Windows Credential Manager",
+  "artifact": "E:\\YooDeskGroup\\gateway\\artifacts\\desk-local-20261202T035706455112Z",
+  "runtime": "E:\\YooDeskGroup\\gateway\\scripts\\desk_acceptance\\runtime-20261202T035634756834Z",
+  "frozen_inputs": {
+    "gateway": {
+      "path": "E:\\YooDeskGroup\\.ci-tmp\\fast-lanes-20261202\\bin\\gateway.exe",
+      "sha256": "3fa86c9a241b71dd38c707d6eab242b06bb997a6f0934c090250428e57b8fbf7"
+    },
+    "native": {
+      "path": "E:\\YooDeskGroup\\.ci-tmp\\fast-lanes-20261202\\native-target\\x86_64-pc-windows-msvc\\release\\connector-http.exe",
+      "sha256": "3ff88d60883aeeda07d171e4222d3858102f68b444fe5c1190c49a5adf1e6c15"
+    },
+    "host": {
+      "path": "E:\\YooDeskGroup\\.ci-tmp\\stress-30m-20261201\\published\\webservice\\web-service.exe",
+      "sha256": "f90a272e71cf476378cbb952be9ea218e2e54ea9507214c60534b6b4f5f193d1"
+    },
+    "plugin": {
+      "path": "E:\\YooDeskGroup\\desk\\target\\release\\yoodesk_desk.dll",
+      "sha256": "370ef459284d40b9ec30f72eb076ebb5f24dcedf8f4fdf6d64f414e113d3ced1"
+    },
+    "app": {
+      "path": "E:\\YooDeskGroup\\desk\\browser_static\\app.js",
+      "sha256": "154a68329373e7fdf36326d920079edf962a5373ead1b70cc3f330711ce134bc"
+    }
+  },
+  "launcher": {
+    "exit_code": 0,
+    "wall_seconds": 1880.9326553000137,
+    "survivor_pids": [],
+    "finished_utc": "2026-12-02T04:27:55.567946+00:00",
+    "passed": true
+  },
+  "results": {
+    "viewer-edge-global-host-lanes": {
+      "event": "result",
+      "scope": "single-desk-session",
+      "carrierLanes": true,
+      "rotateLanes": true,
+      "laneProof": {
+        "mode": "carrier-lanes.switch.v1",
+        "mediaProfile": "dependency2-expiry2000",
+        "rolePeerCount": 3,
+        "logicalRoleCount": 3,
+        "sameSessionRotationAvailable": true,
+        "defaultsWithoutOverride": true,
+        "roles": {
+          "interactive": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          },
+          "bulk": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          },
+          "media": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          }
+        }
+      },
+      "sessions": 1,
+      "fileWorkers": 4,
+      "memoryScope": "instrumentation-retention-only",
+      "instrumentation": {
+        "activePeers": 3,
+        "activeLimit": 16,
+        "recentPeerSamples": 16,
+        "sampleLimit": 16
+      },
+      "coverage": {
+        "upload": [
+          "turn->stun",
+          "stun->turn",
+          "turn->websocket",
+          "websocket->turn",
+          "stun->websocket",
+          "websocket->stun"
+        ],
+        "download": [
+          "stun->websocket",
+          "websocket->stun",
+          "stun->turn",
+          "turn->websocket",
+          "websocket->turn",
+          "turn->stun"
+        ],
+        "small": [
+          "stun->turn",
+          "websocket->stun",
+          "stun->websocket",
+          "turn->stun",
+          "turn->websocket",
+          "websocket->turn"
+        ]
+      },
+      "count": 1582,
+      "probeTimeouts": 0,
+      "turnGenerationsAtLeast": 2,
+      "rounds": 31,
+      "elapsedSeconds": 1832.8797000000477,
+      "largeBytesPerDirection": 16252928000,
+      "smallRoundTrips": 3100,
+      "frames": 33963,
+      "decodeErrors": 0,
+      "chunkErrors": 0,
+      "maxFrameGapMs": 827,
+      "maxAllowedFrameGapMs": 1000,
+      "sameSession": true,
+      "abnormalRelayCloses": 349
+    },
+    "viewer-edge-host-lanes": {
+      "event": "result",
+      "scope": "single-desk-session",
+      "carrierLanes": true,
+      "rotateLanes": true,
+      "laneProof": {
+        "mode": "carrier-lanes.switch.v1",
+        "mediaProfile": "dependency2-expiry2000",
+        "rolePeerCount": 3,
+        "logicalRoleCount": 3,
+        "sameSessionRotationAvailable": true,
+        "defaultsWithoutOverride": true,
+        "roles": {
+          "interactive": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          },
+          "bulk": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          },
+          "media": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          }
+        }
+      },
+      "sessions": 1,
+      "fileWorkers": 4,
+      "memoryScope": "instrumentation-retention-only",
+      "instrumentation": {
+        "activePeers": 3,
+        "activeLimit": 16,
+        "recentPeerSamples": 16,
+        "sampleLimit": 16
+      },
+      "coverage": {
+        "upload": [
+          "turn->stun",
+          "stun->turn",
+          "turn->websocket",
+          "websocket->turn",
+          "stun->websocket",
+          "websocket->stun"
+        ],
+        "download": [
+          "turn->stun",
+          "stun->websocket",
+          "websocket->stun",
+          "stun->turn",
+          "turn->websocket",
+          "websocket->turn"
+        ],
+        "small": [
+          "websocket->stun",
+          "stun->turn",
+          "stun->websocket",
+          "websocket->turn",
+          "turn->websocket"
+        ]
+      },
+      "count": 1562,
+      "probeTimeouts": 0,
+      "turnGenerationsAtLeast": 2,
+      "rounds": 31,
+      "elapsedSeconds": 1800.565,
+      "largeBytesPerDirection": 16252928000,
+      "smallRoundTrips": 3100,
+      "frames": 33515,
+      "decodeErrors": 0,
+      "chunkErrors": 0,
+      "maxFrameGapMs": 734,
+      "maxAllowedFrameGapMs": 1000,
+      "sameSession": true,
+      "abnormalRelayCloses": 60
+    },
+    "viewer-global-edge-host-lanes": {
+      "event": "result",
+      "scope": "single-desk-session",
+      "carrierLanes": true,
+      "rotateLanes": true,
+      "laneProof": {
+        "mode": "carrier-lanes.switch.v1",
+        "mediaProfile": "dependency2-expiry2000",
+        "rolePeerCount": 3,
+        "logicalRoleCount": 3,
+        "sameSessionRotationAvailable": true,
+        "defaultsWithoutOverride": true,
+        "roles": {
+          "interactive": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          },
+          "bulk": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          },
+          "media": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          }
+        }
+      },
+      "sessions": 1,
+      "fileWorkers": 4,
+      "memoryScope": "instrumentation-retention-only",
+      "instrumentation": {
+        "activePeers": 3,
+        "activeLimit": 16,
+        "recentPeerSamples": 16,
+        "sampleLimit": 16
+      },
+      "coverage": {
+        "upload": [
+          "stun->turn",
+          "turn->websocket",
+          "websocket->turn",
+          "turn->stun",
+          "stun->websocket",
+          "websocket->stun"
+        ],
+        "download": [
+          "turn->stun",
+          "stun->websocket",
+          "websocket->stun",
+          "stun->turn",
+          "turn->websocket",
+          "websocket->turn"
+        ],
+        "small": [
+          "websocket->stun",
+          "stun->websocket",
+          "turn->stun",
+          "turn->websocket"
+        ]
+      },
+      "count": 1591,
+      "probeTimeouts": 0,
+      "turnGenerationsAtLeast": 2,
+      "rounds": 32,
+      "elapsedSeconds": 1825.982,
+      "largeBytesPerDirection": 16777216000,
+      "smallRoundTrips": 3200,
+      "frames": 33887,
+      "decodeErrors": 0,
+      "chunkErrors": 0,
+      "maxFrameGapMs": 785,
+      "maxAllowedFrameGapMs": 1000,
+      "sameSession": true,
+      "abnormalRelayCloses": 46
+    },
+    "viewer-global-host-lanes": {
+      "event": "result",
+      "scope": "single-desk-session",
+      "carrierLanes": true,
+      "rotateLanes": true,
+      "laneProof": {
+        "mode": "carrier-lanes.switch.v1",
+        "mediaProfile": "dependency2-expiry2000",
+        "rolePeerCount": 3,
+        "logicalRoleCount": 3,
+        "sameSessionRotationAvailable": true,
+        "defaultsWithoutOverride": true,
+        "roles": {
+          "interactive": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          },
+          "bulk": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          },
+          "media": {
+            "local": "relay",
+            "remote": "relay",
+            "path": "turn"
+          }
+        }
+      },
+      "sessions": 1,
+      "fileWorkers": 4,
+      "memoryScope": "instrumentation-retention-only",
+      "instrumentation": {
+        "activePeers": 3,
+        "activeLimit": 16,
+        "recentPeerSamples": 16,
+        "sampleLimit": 16
+      },
+      "coverage": {
+        "upload": [
+          "stun->turn",
+          "turn->websocket",
+          "websocket->turn",
+          "turn->stun",
+          "stun->websocket",
+          "websocket->stun"
+        ],
+        "download": [
+          "stun->turn",
+          "turn->websocket",
+          "websocket->turn",
+          "turn->stun",
+          "stun->websocket",
+          "websocket->stun"
+        ],
+        "small": [
+          "turn->websocket",
+          "websocket->turn",
+          "stun->websocket",
+          "websocket->stun",
+          "turn->stun"
+        ]
+      },
+      "count": 1575,
+      "probeTimeouts": 0,
+      "turnGenerationsAtLeast": 2,
+      "rounds": 31,
+      "elapsedSeconds": 1825.6637999999523,
+      "largeBytesPerDirection": 16252928000,
+      "smallRoundTrips": 3100,
+      "frames": 34048,
+      "decodeErrors": 0,
+      "chunkErrors": 0,
+      "maxFrameGapMs": 786,
+      "maxAllowedFrameGapMs": 1000,
+      "sameSession": true,
+      "abnormalRelayCloses": 52
+    }
+  },
+  "totals": {
+    "switches": 6310,
+    "large_bytes_both_directions": 131072000000,
+    "small_round_trips": 12500,
+    "max_frame_gap_ms": 827
+  },
+  "turn_quota_diagnostic_rejections": 0
+}
