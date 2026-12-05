@@ -6,10 +6,7 @@ pub fn initialize() {
     // Start its real CPU sampler before the probe so codec_thread_num can use
     // the same load-aware policy as the standalone engine.
     #[cfg(windows)]
-    let cpu_sample_deadline = {
-        base::platform::windows::start_cpu_performance_monitor();
-        std::time::Instant::now() + std::time::Duration::from_secs(3)
-    };
+    base::platform::windows::start_cpu_performance_monitor();
     let software_only = std::env::var("YOODESK_VIDEO_ENCODER").as_deref() == Ok("software");
     let detected = if software_only {
         HwCodecConfig::default()
@@ -22,16 +19,6 @@ pub fn initialize() {
     HwCodecConfig::set(serde_json::to_string(&detected).unwrap_or_default());
     // This appends libx264/libx265 at lowest priority without dropping GPU candidates.
     librustdesk::video_service::register_software_encoders();
-    #[cfg(windows)]
-    {
-        // PDH needs an initial two-second interval. Bound readiness even when
-        // counters fail; upstream retains its conservative missing-sample policy.
-        while base::platform::windows::cpu_uage_one_minute().is_none()
-            && std::time::Instant::now() < cpu_sample_deadline
-        {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    }
 }
 
 #[cfg(test)]
