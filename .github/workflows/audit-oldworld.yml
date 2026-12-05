@@ -11,6 +11,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: YooDesk/common@2ed31db91c6753055cd60143a14235e11c2a8814
       - uses: actions/cache/restore@v4
         id: tools
         with:

@@ -3,7 +3,7 @@
 // 快照位于 protocol/rustdesk/message-v1.proto，由 protocol/sources.json 固定来源提交与摘要；
 // 这里只读取快照，不依赖 references/ 下的 RustDesk 工作树，也不引入其服务端或 UI 代码。
 
-#[path = "scripts/brand_build.rs"]
+#[path = "frontend/rust/brand_build.rs"]
 mod brand_build;
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
@@ -14,7 +14,7 @@ fn main() {
     // 本仓库只产出 cdylib 插件，没有 bin target；EXE 图标属于宿主程序。
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let _ = brand_build::configure(root);
-    let proto_dir = root.join("protocol/rustdesk");
+    let proto_dir = root.join("frontend/protocol/rustdesk");
     let proto = proto_dir.join("message-v1.proto");
     assert!(
         proto.exists(),

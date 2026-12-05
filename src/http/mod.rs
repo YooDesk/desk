@@ -1,5 +1,7 @@
+#[path = "../../frontend/rust/backend/http/auth.rs"]
 mod auth;
 mod desk;
+#[path = "../../frontend/rust/backend/http/response.rs"]
 mod response;
 use crate::{
     access::{AccessAuthority, LoginLimiter},

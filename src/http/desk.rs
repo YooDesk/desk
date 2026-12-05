@@ -19,7 +19,7 @@ use super::response::{failure, no_content, request_id_or_generated, require_requ
 use super::AppState;
 use crate::access::{extract_ticket_candidate, AccessContext, TicketChannel};
 use crate::business::desk_session::CreateOptions;
-use crate::business::model::{CapabilitiesData, TargetAuthentication};
+use crate::business::model::CapabilitiesData;
 use crate::desk::input::{parse_mouse, KeyInput, MouseInput};
 use crate::json::{codes, ApiError};
 
@@ -1700,16 +1700,6 @@ impl SessionCreate {
 /// 业务 WS 只回选这一个固定子协议；票据候选不回显（设计 §3）。
 pub const BUSINESS_STREAM_PROTOCOL: &str = "raccess.business.v2";
 
-/// 只读会话的目标认证状态：desk 本机目标无法由服务端确认。
-#[allow(dead_code)]
-fn default_target_authentication() -> TargetAuthentication {
-    TargetAuthentication::Unknown
-}
-
-/// 会话事件的目标订阅超时，避免 WS 任务无限占用。
-#[allow(dead_code)]
-const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1829,7 +1819,7 @@ mod tests {
     #[test]
     fn stream_controls_match_browser_contract() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
-            "../../protocol/desk-stream-control-v1.vectors.json"
+            "../../frontend/protocol/desk-stream-control-v1.vectors.json"
         ))
         .unwrap();
         for vector in vectors.as_array().unwrap() {
@@ -1936,7 +1926,7 @@ mod tests {
     #[test]
     fn events_heartbeat_matches_browser_vectors() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
-            "../../protocol/vectors-v2/desk-events-heartbeat.json"
+            "../../frontend/protocol/vectors-v2/desk-events-heartbeat.json"
         ))
         .unwrap();
         for vector in vectors["cases"].as_array().unwrap() {

@@ -1,4 +1,4 @@
-//! 对照UniRemoteLite的活动用户环境发现：允许systemd用户进程不带session id，
+//! 活动用户环境发现：允许systemd用户进程不带session id，
 //! 但只使用目标UID、匹配runtime和已验证Wayland socket的显示环境。
 use std::{
     collections::BTreeMap,

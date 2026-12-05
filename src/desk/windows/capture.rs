@@ -26,7 +26,6 @@ use winapi::shared::dxgi1_2::*;
 use winapi::shared::dxgiformat::DXGI_FORMAT_B8G8R8A8_UNORM;
 use winapi::shared::dxgitype::*;
 use winapi::shared::minwindef::{FALSE, UINT};
-use winapi::shared::ntdef::LONG;
 use winapi::shared::windef::{HBITMAP, HDC};
 use winapi::shared::winerror::*;
 use winapi::um::d3d11::*;
@@ -754,12 +753,6 @@ fn primary_display_name() -> Option<String> {
 fn engine_error(err: io::Error) -> ApiError {
     tracing::error!(error = %err, "枚举显示器失败");
     ApiError::new(503, codes::DESK_ENGINE, "display enumeration failed")
-}
-
-/// 非负化，仅用于几何计算。
-#[allow(dead_code)]
-fn non_negative(value: LONG) -> i32 {
-    value.max(0)
 }
 
 #[cfg(test)]

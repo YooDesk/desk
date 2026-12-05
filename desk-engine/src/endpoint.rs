@@ -3,7 +3,7 @@ use base::{
     fs::{self, DataSource, JobType, TransferJob},
     message_proto::{message, misc},
 };
-#[path = "../../protocol/rust/clipboard_wire.rs"]
+#[path = "../../frontend/protocol/rust/clipboard_wire.rs"]
 mod clipboard_wire;
 use protobuf::Message as _;
 use serde_json::{json, Value};

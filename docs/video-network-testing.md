@@ -212,7 +212,7 @@ SID/代次/租期的完整矩阵，也不记录绑定凭据。
 
 ### v2刷新与迟到ACK的重置栅栏
 
-可选合同见[重置栅栏v1](../protocol/desk-media-reset-fence-v1.md)。只有新SDK声明
+可选合同见[重置栅栏v1](../frontend/protocol/desk-media-reset-fence-v1.md)。只有新SDK声明
 `WebSocket.mediaResetFence=1`且Desk页面显式提供`raccess.media-reset-fence.v1`时
 启用；WS仍选择`raccess.media-ws.v2`。旧Host忽略可选offer，旧SDK或旧页面不提供。
 Host等待唯一的可靠确认期间不发送新视频；客户端必须先阻止旧epoch重新交付并

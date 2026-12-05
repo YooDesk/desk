@@ -1,4 +1,4 @@
-//! 同主体的双向 HTTP 聊天。历史上限参照 UniRemoteLite，身份与生命周期使用本产品规则。
+//! 同主体的双向 HTTP 聊天，身份与生命周期使用本产品规则。
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

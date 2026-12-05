@@ -619,7 +619,7 @@ mod cursor_tests {
     #[test]
     fn http_key_adapter_matches_frozen_native_enum() {
         use protobuf::Enum;
-        let frozen = include_str!("../../protocol/rustdesk/message-v1.proto");
+        let frozen = include_str!("../../frontend/protocol/rustdesk/message-v1.proto");
         let control = frozen
             .split("enum ControlKey {")
             .nth(1)

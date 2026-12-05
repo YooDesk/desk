@@ -5,15 +5,20 @@
 
 #![warn(missing_docs)]
 
+#[path = "../frontend/rust/backend/access.rs"]
 pub mod access;
 pub mod business;
 pub mod config;
+#[path = "../frontend/rust/backend/connections.rs"]
 pub mod connections;
 pub mod desk;
 pub mod http;
+#[path = "../frontend/rust/backend/json.rs"]
 pub mod json;
 pub mod proto;
+#[path = "../frontend/rust/backend/timefmt.rs"]
 pub mod timefmt;
+#[path = "../frontend/rust/backend/tls_policy.rs"]
 pub mod tls_policy;
 #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "desk-engine"))]
 pub mod unix_worker;
@@ -21,10 +26,11 @@ pub mod unix_worker;
 pub mod windows_worker;
 
 #[allow(dead_code)]
-#[path = "../protocol/rust/backend_context.rs"]
+#[path = "../frontend/protocol/rust/backend_context.rs"]
 mod backend_context;
 
 #[cfg(target_os = "linux")]
+#[path = "../frontend/rust/backend/linux_uinput_access.rs"]
 mod linux_uinput_access;
 #[cfg(all(target_os = "linux", feature = "desk-engine"))]
 mod linux_worker_host;
@@ -32,17 +38,19 @@ mod linux_worker_host;
 mod linux_x11_probe;
 #[cfg(all(target_os = "macos", feature = "desk-engine"))]
 mod macos_worker_host;
+#[path = "../frontend/rust/plugin_abi.rs"]
 mod plugin_abi;
 mod plugin_runtime;
+#[path = "../frontend/rust/backend/remote_access.rs"]
 mod remote_access;
 #[cfg(all(windows, feature = "desk-engine"))]
 mod windows_worker_host;
 
-#[path = "../protocol/rust/clipboard_wire.rs"]
+#[path = "../frontend/protocol/rust/clipboard_wire.rs"]
 mod clipboard_wire;
 
 #[allow(dead_code)]
-#[path = "../protocol/rust/media_lane.rs"]
+#[path = "../frontend/protocol/rust/media_lane.rs"]
 mod media_wire;
-#[path = "../protocol/rust/media_dependency_v2.rs"]
+#[path = "../frontend/protocol/rust/media_dependency_v2.rs"]
 pub mod media_wire_v2;

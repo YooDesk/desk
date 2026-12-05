@@ -94,13 +94,13 @@ def main():
             licenses = stage / "licenses"
             licenses.mkdir(exist_ok=True)
             shutil.copy2(notice, licenses / (notice.parent.name + "-copyright"))
-        shutil.copytree(ROOT / "browser_static", stage / "browser", dirs_exist_ok=True)
+        shutil.copytree(ROOT / "frontend/packages/desk", stage / "browser", dirs_exist_ok=True)
         # Preserve upstream license attribution in the independently released archive.
         for name in ("LICENSE", "LICENCE"):
             if (tree / name).is_file():
                 shutil.copy2(tree / name, stage / "RustDesk-LICENSE")
     if component == "connector":
-        admin = ROOT / "src/bin/webadmin"
+        admin = ROOT / "frontend/admin"
         shutil.copytree(admin, stage / "webadmin", dirs_exist_ok=True)
     copied = 0
     for notice in ROOT.glob("LICENSE*"):

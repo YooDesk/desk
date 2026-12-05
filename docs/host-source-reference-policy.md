@@ -1,6 +1,6 @@
 # Host source reference policy
 
-This implements the existing [media v2](../protocol/media-lane-v2.md) proved
+This implements the existing [media v2](../frontend/protocol/media-lane-v2.md) proved
 disposable class. No network field, flag or client-supplied reference is added.
 The reference encoder candidate remains disabled pending runtime/cost acceptance.
 

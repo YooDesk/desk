@@ -2190,7 +2190,7 @@ mod tests {
 
     #[test]
     fn video_capabilities_are_explicit_ordered_and_do_not_guess_unknown_formats() {
-        let vectors: serde_json::Value=serde_json::from_str(include_str!("../../protocol/vectors-v2/desk-video-codecs.json")).unwrap();
+        let vectors: serde_json::Value=serde_json::from_str(include_str!("../../frontend/protocol/vectors-v2/desk-video-codecs.json")).unwrap();
         for case in vectors["cases"].as_array().unwrap() {
             let parsed=CreateOptions::from_json(&case["options"]);
             assert_eq!(parsed.is_ok(),case["valid"].as_bool().unwrap(),"{}",case["options"]);
@@ -2209,7 +2209,7 @@ mod tests {
 
     #[test]
     fn codec_reduction_cannot_expand_or_change_legacy_capabilities() {
-        let vectors:serde_json::Value=serde_json::from_str(include_str!("../../protocol/vectors-v2/desk-video-codec-reduction.json")).unwrap();
+        let vectors:serde_json::Value=serde_json::from_str(include_str!("../../frontend/protocol/vectors-v2/desk-video-codec-reduction.json")).unwrap();
         for case in vectors["cases"].as_array().unwrap() {
             let parsed=parse_codec_reduction(&case["request"]);
             assert_eq!(parsed.is_ok(),case["schema_valid"].as_bool().unwrap());
