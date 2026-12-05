@@ -1,3 +1,9 @@
+# 2026-12-05 Local Windows/Linux verification and file-mode correction
+
+The ordinary-user in-process desktop mode created file jobs locally, but Unix binary reads/writes incorrectly required a service worker. Fixed explicit mode dispatch in `src/desk/engine/rpc.rs` to keep file data with the same local engine in ordinary-user mode. Enabled proxy mode still requires the verified worker; worker failure, missing transport and generation replacement never fall back to native service-process file I/O.
+
+Linux x64 release compilation and 215 library tests passed (11 existing ignores preserved); the dedicated binary-worker replacement regression also passed. Real browser acceptance against the compiled plugin host on the local Linux VM decoded the owned X11 desktop, observed native cursor movement, round-tripped clipboard data and verified all 65,549 file bytes by SHA-256. Windows x64 release compilation and real Windows VM native browser checks passed. See the monorepo's `docs/verification/local-validation-20261205.md` for the complete two-layout acceptance scope and retained failed attempts. No installed services or user credentials were replaced.
+
 # 2026-12-01 Shared QoS departure regression
 
 Added one regression using a private instance of the actual pinned SDK QoS controller: two healthy viewers retain the configured 144 FPS target; persistent delay from one viewer reduces shared bitrate/FPS; good replies from the other viewer do not hide that congestion; removing the slow viewer restores the remaining viewer's FPS target. No production QoS algorithm, capture service, ABI or experiment binary changed. This is controller-state evidence, not rendered FPS, complete bitrate recovery or resource cleanup acceptance.

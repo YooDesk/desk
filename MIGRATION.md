@@ -1,4 +1,10 @@
 
+## 2026-12-05 Native file data mode
+
+Aligned binary file I/O with the already-selected execution mode, matching the monorepo correction. Local desktop mode uses its existing native file jobs; Unix service mode continues to use worker IPC and retains fail-closed generation/identity checks. Added a mode-dispatch regression covering both directions and proving operation errors never change execution mode. No wire fields, plugin ABI, authentication authority or worker replacement policy changed.
+
+Validated release builds on Windows x64 and Ubuntu 18.04/glibc 2.27, then exercised the compiled artifacts on the user's local VMware Windows and Ubuntu machines. The monorepo remains self-contained; this split repository retains its independent common submodule design.
+
 ## 2026-12-01 Shared SDK QoS regression
 
 Added a local test in desk-engine/src/video_bridge.rs against the pinned SDK's private controller instance, covering shared slowdown, resistance to a fast viewer masking a slow one, and FPS recovery after the slow viewer leaves. This reuses the original QoS rather than copying its rules or adding an algorithm/platform path. The SDK production source and ABI are unchanged. The test respects the existing startup/bitrate cooldown and is not physical multi-viewer acceptance; details and evidence hashes are in PROGRESS and the weak-network handoff.

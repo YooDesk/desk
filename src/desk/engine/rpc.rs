@@ -352,14 +352,20 @@ pub(crate) fn write_file_block(
         ));
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    return call_expected_payload(
-        None,
-        "file.write",
-        json!({"conn":conn,"transfer_id":id,"offset":offset}),
-        Some(bytes),
-    )
-    .ok_or_else(unavailable)?
-    .map(|_| ());
+    return unix_file_operation(
+        enabled(),
+        || write_file_block_native(conn, id, offset, bytes),
+        || {
+            call_expected_payload(
+                None,
+                "file.write",
+                json!({"conn":conn,"transfer_id":id,"offset":offset}),
+                Some(bytes),
+            )
+            .ok_or_else(unavailable)?
+            .map(|_| ())
+        },
+    );
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     native_file_operation(conn, || write_file_block_native(conn, id, offset, bytes))
 }
@@ -395,19 +401,34 @@ pub(crate) fn read_file_block(
 ) -> Result<(Vec<u8>, bool), ApiError> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let reply = call(
-            "file.read",
-            json!({"conn":conn,"transfer_id":id,"offset":offset}),
-        )
-        .ok_or_else(unavailable)??;
-        let done = reply.value["done"].as_bool().ok_or_else(unavailable)?;
-        if reply.bytes.len() > 128 * 1024 || (reply.bytes.is_empty() && !done) {
-            return Err(unavailable());
-        }
-        return Ok((reply.bytes, done));
+        return unix_file_operation(
+            enabled(),
+            || read_file_block_native(conn, id, offset),
+            || {
+                let reply = call(
+                    "file.read",
+                    json!({"conn":conn,"transfer_id":id,"offset":offset}),
+                )
+                .ok_or_else(unavailable)??;
+                let done = reply.value["done"].as_bool().ok_or_else(unavailable)?;
+                if reply.bytes.len() > 128 * 1024 || (reply.bytes.is_empty() && !done) {
+                    return Err(unavailable());
+                }
+                Ok((reply.bytes, done))
+            },
+        );
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     native_file_operation(conn, || read_file_block_native(conn, id, offset))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unix_file_operation<T>(
+    proxied: bool,
+    native: impl FnOnce() -> Result<T, ApiError>,
+    worker: impl FnOnce() -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    if proxied { worker() } else { native() }
 }
 
 pub(crate) fn read_file_block_native(
@@ -521,6 +542,20 @@ fn files_native(conn: i32, value: &Value) -> Result<Value, ApiError> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn file_mode_never_falls_back_after_an_operation_error() {
+        assert_eq!(unix_file_operation(false, || Ok(7), || panic!("unexpected worker")).unwrap(), 7);
+        assert_eq!(unix_file_operation(true, || panic!("unexpected native operation"), || Ok(9)).unwrap(), 9);
+        let native_failure: Result<(), ApiError> = unix_file_operation(
+            false, || Err(unavailable()), || panic!("native failure switched to worker"),
+        );
+        assert!(native_failure.is_err());
+        let worker_failure: Result<(), ApiError> = unix_file_operation(
+            true, || panic!("worker failure switched to native"), || Err(unavailable()),
+        );
+        assert!(worker_failure.is_err());
+    }
     #[test]
     #[ignore = "run in a dedicated process: changes permanent service proxy mode"]
     fn reference_policy_negotiation_rejects_stale_and_malformed_replies() {
