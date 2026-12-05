@@ -108,7 +108,7 @@ pub(super) struct Trace {
 }
 impl Trace {
     pub(super) fn new() -> Self {
-        let ordinal = if std::env::var("YOODESK_MEDIA_V2_DIAGNOSTICS").as_deref() == Ok("1") {
+        let ordinal = if std::env::var(format!("{}_MEDIA_V2_DIAGNOSTICS", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1") {
             let n = REPORTS.fetch_add(1, Ordering::Relaxed);
             (n < 128).then_some(n + 1)
         } else {

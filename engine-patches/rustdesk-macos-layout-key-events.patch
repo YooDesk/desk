@@ -4,11 +4,11 @@ diff --git a/src/server/input_service.rs b/src/server/input_service.rs
 @@ -1875,6 +1875,22 @@
          }
      }
-
+ 
 +    // The embedded viewer sends ASCII Chr as layout-key edges, and uses Seq
 +    // for explicit text. Keep the edges so the remote input method sees them.
 +    #[cfg(target_os = "macos")]
-+    if std::env::var("YOODESK_EMBEDDED_ENGINE").as_deref() == Ok("1")
++    if std::env::var("DESK_EMBEDDED_ENGINE").as_deref() == Ok("1")
 +        && (32..=126).contains(&chr)
 +    {
 +        let key = char_value_to_key(chr);

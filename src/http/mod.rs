@@ -29,7 +29,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// 产品前缀，例如 `/yoodesk`。
+    /// 产品前缀，例如 `/<product_id>`。
     pub fn product_prefix(&self) -> String {
         format!("/{}", self.config.product_id)
     }

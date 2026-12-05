@@ -12,7 +12,7 @@ def patch_hwcodec(tree: Path):
   bool reference_reported_ = false;
   uint64_t picture_index_ = 0;''')
     replace(source, "    gop_ = gop;", '''    gop_ = gop;
-    const char *mode = std::getenv("YOODESK_NVENC_REFERENCE_MODE");
+    const char *mode = std::getenv("DESK_ENGINE_NVENC_REFERENCE_MODE");
     reference_experiment_ = dataFormat_ == H264 && mode &&
         (strcmp(mode, "native") == 0 || strcmp(mode, "manual") == 0);
     manual_references_ = reference_experiment_ && strcmp(mode, "manual") == 0;''')
@@ -76,7 +76,7 @@ def patch_hwcodec(tree: Path):
     anchor = "    let inputs: Vec<EncodeContext> = natives"
     replace(rust, anchor, '''    // Probe the requested native H.264 backend instead of excluding it after
     // the first successful FFmpeg test for the same adapter/format.
-    if matches!(std::env::var("YOODESK_NVENC_REFERENCE_MODE").as_deref(), Ok("native") | Ok("manual")) {
+    if matches!(std::env::var("DESK_ENGINE_NVENC_REFERENCE_MODE").as_deref(), Ok("native") | Ok("manual")) {
         natives.retain(|(driver, config)| config.format != crate::common::DataFormat::H264 || *driver == NV);
     }
 ''' + anchor)
@@ -90,7 +90,7 @@ def patch_rustdesk(tree: Path):
     replace(source, anchor, anchor + '''
             // Explicit native-picture-control experiment, never a default driver change.
             if format == CodecFormat::H264 && matches!(
-                std::env::var("YOODESK_NVENC_REFERENCE_MODE").as_deref(), Ok("native") | Ok("manual"))
+                std::env::var("DESK_ENGINE_NVENC_REFERENCE_MODE").as_deref(), Ok("native") | Ok("manual"))
             {
                 return v.iter().find(|ctx| ctx.driver == Driver::NV).cloned();
             }
@@ -100,7 +100,7 @@ def patch_rustdesk(tree: Path):
             .filter(|c| c.driver == Driver::FFMPEG)''', '''            .vram_encode
             .drain(..)
             .filter(|c| {
-                if matches!(std::env::var("YOODESK_NVENC_REFERENCE_MODE").as_deref(), Ok("native") | Ok("manual"))
+                if matches!(std::env::var("DESK_ENGINE_NVENC_REFERENCE_MODE").as_deref(), Ok("native") | Ok("manual"))
                     && data_format == DataFormat::H264 { c.driver == Driver::NV }
                 else { c.driver == Driver::FFMPEG }
             })''')

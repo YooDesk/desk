@@ -1,4 +1,4 @@
-    // YooDesk split absolute and relative uinput devices.
+    // Split absolute and relative uinput devices.
     // 参考原C++绝对指针/滚轮分层；保持RustDesk IPC、Enigo与现有方法签名不变。
     struct InputDevice {
         file: File,

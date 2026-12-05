@@ -34,7 +34,7 @@ def patch(tree: Path) -> None:
     def codec(text):
         # Keep the H.264 preference after a failed GPU. clear() preserves software.
         old = "                    *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;"
-        new = """                    if std::env::var("YOODESK_EMBEDDED_ENGINE").as_deref() != Ok("1") {
+        new = """                    if std::env::var("DESK_EMBEDDED_ENGINE").as_deref() != Ok("1") {
                         *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
                     }"""
         if new not in text:
@@ -48,7 +48,7 @@ def patch(tree: Path) -> None:
         text = once(text, '    pub keyframe_interval: Option<usize>,\n}\n\npub struct HwRamEncoder', '    pub keyframe_interval: Option<usize>,\n    pub fps: u32,\n}\n\npub struct HwRamEncoder')
         text = once(text, '                    fps: DEFAULT_FPS,', '                    fps: config.fps.clamp(1, 144) as i32,')
         text = once(text, "                        c.ram_encode = vec![];", """                        // Embedded browser sessions must retain a decodable H.264 fallback.
-                        if std::env::var("YOODESK_EMBEDDED_ENGINE").as_deref() == Ok("1") {
+                        if std::env::var("DESK_EMBEDDED_ENGINE").as_deref() == Ok("1") {
                             c.ram_encode.retain(|codec| matches!(codec.name.as_str(), "libx264" | "libx265"));
                         } else {
                             c.ram_encode = vec![];
@@ -97,7 +97,7 @@ def patch(tree: Path) -> None:
         // Four empty polls at high FPS are not evidence of a broken capturer.
         // Give a fresh embedded DXGI capturer the same bounded first-frame
         // grace as an ACCESS_LOST replacement; real errors still fall back.
-        .or_else(|| (std::env::var("YOODESK_EMBEDDED_ENGINE").as_deref() == Ok("1")).then(Instant::now));''')
+        .or_else(|| (std::env::var("DESK_EMBEDDED_ENGINE").as_deref() == Ok("1")).then(Instant::now));''')
         start = text.index("pub fn register_software_encoders() {")
         end = text.index("\n}\n", start) + 3
         replacement = '''pub fn register_software_encoders() {
@@ -125,55 +125,55 @@ def patch(tree: Path) -> None:
         text = text[:start] + replacement + text[end:]
         text = once(text, '                    quality,\n                    feature,', '                    quality,\n                    fps: VIDEO_QOS.lock().unwrap().encoder_fps(),\n                    feature,')
         text = once(text, '                    quality,\n                    keyframe_interval,\n                });', '                    quality,\n                    fps: VIDEO_QOS.lock().unwrap().encoder_fps(),\n                    keyframe_interval,\n                });')
-        text = once(text, '    let (mut second_instant, mut send_counter) = (Instant::now(), 0);', '    let (mut second_instant, mut send_counter) = (Instant::now(), 0);\n    let mut pipeline_metrics = yoodesk_video_metrics::Metrics::new();')
+        text = once(text, '    let (mut second_instant, mut send_counter) = (Instant::now(), 0);', '    let (mut second_instant, mut send_counter) = (Instant::now(), 0);\n    let mut pipeline_metrics = desk_adapter_video_metrics::Metrics::new();')
         if '    let mut frame_pacer = ' not in text:
-            text = once(text, '    let mut pipeline_metrics = yoodesk_video_metrics::Metrics::new();', '    let mut pipeline_metrics = yoodesk_video_metrics::Metrics::new();\n    let mut frame_pacer = yoodesk_video_pacing::Pacer::new();')
-        text = once(text, '    let mut frame_pacer = yoodesk_video_pacing::Pacer::new();', '    let mut frame_pacer = yoodesk_video_pacing::Pacer::new(VIDEO_QOS.lock().unwrap().encoder_fps() > 60);')
+            text = once(text, '    let mut pipeline_metrics = desk_adapter_video_metrics::Metrics::new();', '    let mut pipeline_metrics = desk_adapter_video_metrics::Metrics::new();\n    let mut frame_pacer = desk_adapter_video_pacing::Pacer::new();')
+        text = once(text, '    let mut frame_pacer = desk_adapter_video_pacing::Pacer::new();', '    let mut frame_pacer = desk_adapter_video_pacing::Pacer::new(VIDEO_QOS.lock().unwrap().encoder_fps() > 60);')
         text = once(text, '    while sp.ok() {\n        #[cfg(windows)]', '    while sp.ok() {\n        let control_started = Instant::now();\n        #[cfg(windows)]')
         text = once(text, '        let res = match c.frame(spf) {\n            Ok(frame) => {', '        pipeline_metrics.report(display_idx, encoder.is_hardware());\n        let capture_started = Instant::now();\n        let res = match c.frame(spf) {\n            Ok(frame) => {\n                pipeline_metrics.capture(capture_started.elapsed());')
         text = once(text, '        pipeline_metrics.report(display_idx, encoder.is_hardware());', '        pipeline_metrics.control(control_started.elapsed());\n        pipeline_metrics.report(display_idx, encoder.is_hardware());')
         text = once(text, '            Err(ref e) if e.kind() == WouldBlock => {', '            Err(ref e) if e.kind() == WouldBlock => {\n                pipeline_metrics.empty();')
-        text = once(text, '        yoodesk_frame_wait::wait_for_frames(', '        let frame_wait_started = Instant::now();\n        yoodesk_frame_wait::wait_for_frames(')
+        text = once(text, '        desk_adapter_frame_wait::wait_for_frames(', '        let frame_wait_started = Instant::now();\n        desk_adapter_frame_wait::wait_for_frames(')
         text = once(text, '        DISPLAY_CONN_IDS.lock().unwrap().remove(&display_idx);', '        pipeline_metrics.wait(frame_wait_started.elapsed());\n        DISPLAY_CONN_IDS.lock().unwrap().remove(&display_idx);')
         text = once(text, '                    let result = handle_one_frame(', '                    let encode_started = Instant::now();\n                    let result = handle_one_frame(')
         text = once(text, '                    static_refresh.on_frame_encoded(&result);', '                    pipeline_metrics.encode(encode_started.elapsed(), !result.send_conn_ids.is_empty());\n                    static_refresh.on_frame_encoded(&result);')
         if 'send_conn_ids: HashSet::new(), vpx_no_output: false,\n' in text:
             text = text.replace('send_conn_ids: HashSet::new(), vpx_no_output: false,\n', 'send_conn_ids: HashSet::new(), vpx_no_output: false, buffered_input: true,\n', 1)
         text = once(text, '        Ok(mut vf) => {\n            *encode_fail_counter = 0;', '''        Ok(mut vf) => {
-            match yoodesk_video_output::observe(vf.union.is_some(), encode_fail_counter) {
-                yoodesk_video_output::Output::Buffered => return Ok(static_refresh::FrameEncodeResult {
+            match desk_adapter_video_output::observe(vf.union.is_some(), encode_fail_counter) {
+                desk_adapter_video_output::Output::Buffered => return Ok(static_refresh::FrameEncodeResult {
                     send_conn_ids: HashSet::new(), vpx_no_output: false, buffered_input: true,
                 }),
-                yoodesk_video_output::Output::Stalled => {
+                desk_adapter_video_output::Output::Stalled => {
                     if encoder.is_hardware() { encoder.disable(); }
                     bail!("SWITCH");
                 }
-                yoodesk_video_output::Output::Ready => {}
+                desk_adapter_video_output::Output::Ready => {}
             }
             *encode_fail_counter = 0;''')
         text = once(text, '        send_conn_ids,\n        vpx_no_output,\n    })', '        send_conn_ids,\n        vpx_no_output,\n        buffered_input: false,\n    })')
-        module = '\nmod yoodesk_video_metrics { include!("../../yoodesk_video_metrics.rs"); }\n'
+        module = '\nmod desk_adapter_video_metrics { include!("../../desk_adapter_video_metrics.rs"); }\n'
         if module not in text:
             text += module
-        pacing = '\nmod yoodesk_video_pacing { include!("../../yoodesk_video_pacing.rs"); }\n'
+        pacing = '\nmod desk_adapter_video_pacing { include!("../../desk_adapter_video_pacing.rs"); }\n'
         if pacing not in text:
             text += pacing
-        output = '\nmod yoodesk_video_output { include!("../../yoodesk_video_output.rs"); }\n'
+        output = '\nmod desk_adapter_video_output { include!("../../desk_adapter_video_output.rs"); }\n'
         if output not in text:
             text += output
         if 'Ok("1"), source_rate);' not in text:
-            text = once(text, '        if elapsed < spf {\n            std::thread::sleep(spf - elapsed);\n        }', '        frame_pacer.wait(now, spf, std::env::var("YOODESK_EMBEDDED_ENGINE").as_deref() == Ok("1"));')
-        text = once(text, '        frame_pacer.wait(now, spf, std::env::var("YOODESK_EMBEDDED_ENGINE").as_deref() == Ok("1"));', '''        #[cfg(all(windows, feature = "vram"))]
+            text = once(text, '        if elapsed < spf {\n            std::thread::sleep(spf - elapsed);\n        }', '        frame_pacer.wait(now, spf, std::env::var("DESK_EMBEDDED_ENGINE").as_deref() == Ok("1"));')
+        text = once(text, '        frame_pacer.wait(now, spf, std::env::var("DESK_EMBEDDED_ENGINE").as_deref() == Ok("1"));', '''        #[cfg(all(windows, feature = "vram"))]
         let source_rate = if encoder.input_texture() { c.refresh_rate() } else { None };
         #[cfg(not(all(windows, feature = "vram")))]
         let source_rate = None;
-        frame_pacer.wait(now, spf, std::env::var("YOODESK_EMBEDDED_ENGINE").as_deref() == Ok("1"), source_rate);''')
+        frame_pacer.wait(now, spf, std::env::var("DESK_EMBEDDED_ENGINE").as_deref() == Ok("1"), source_rate);''')
         return text
     edit("src/server/video_service.rs", service)
     def dxgi(text):
         old = 'wrap_hresult((*self.duplication.0).AcquireNextFrame(timeout, &mut info, &mut frame))?;'
         new = '''let capture_result = (*self.duplication.0).AcquireNextFrame(timeout, &mut info, &mut frame);
-            if std::env::var_os("YOODESK_DXGI_DIAGNOSTICS").is_some() {
+            if std::env::var_os("DESK_ENGINE_DXGI_DIAGNOSTICS").is_some() {
                 static SAMPLES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
                 if SAMPLES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
                     if capture_result >= 0 {
@@ -199,7 +199,7 @@ def patch(tree: Path) -> None:
         texture = once(texture, '            if info.AccumulatedFrames == 0 || *info.LastPresentTime.QuadPart() == 0 {', '''            // The first successful acquisition includes a desktop snapshot,
             // even if no presentation occurred after duplication began.
             let initial_snapshot = self.texture.is_null() && !frame.is_null()
-                && std::env::var("YOODESK_EMBEDDED_ENGINE").as_deref() == Ok("1");
+                && std::env::var("DESK_EMBEDDED_ENGINE").as_deref() == Ok("1");
             if (info.AccumulatedFrames == 0 || *info.LastPresentTime.QuadPart() == 0) && !initial_snapshot {''')
         return text[:begin] + texture + text[end:]
     edit("libs/scrap/src/dxgi/mod.rs", initial_snapshot)
@@ -219,8 +219,8 @@ def patch(tree: Path) -> None:
     #[cfg(all(windows, feature = "vram"))]
     fn refresh_rate(&self) -> Option<f64> { None }'''))
     def capture_timeout(text):
-        text = once(text, 'match self.inner.frame(timeout.as_millis() as _) {', 'match self.inner.frame(yoodesk_capture_timeout::millis(timeout)) {')
-        module = '\nmod yoodesk_capture_timeout { include!("../../../../yoodesk_capture_timeout.rs"); }\n'
+        text = once(text, 'match self.inner.frame(timeout.as_millis() as _) {', 'match self.inner.frame(desk_adapter_capture_timeout::millis(timeout)) {')
+        module = '\nmod desk_adapter_capture_timeout { include!("../../../../desk_adapter_capture_timeout.rs"); }\n'
         text = once(text, '    fn is_gdi(&self) -> bool {\n        self.inner.is_gdi()\n    }', '''    #[cfg(feature = "vram")]
     fn refresh_rate(&self) -> Option<f64> { self.inner.source_refresh_rate() }
 
@@ -271,19 +271,19 @@ def patch(tree: Path) -> None:
         return text
     edit("src/server/video_service/static_refresh.rs", test_configs)
     edit("libs/scrap/examples/benchmark.rs", lambda text: once(text, 'EncoderCfg::HWRAM(HwRamEncoderConfig {', 'EncoderCfg::HWRAM(HwRamEncoderConfig {\n                fps: 30,'))
-    metrics = tree / "yoodesk_video_metrics.rs"
+    metrics = tree / "desk_adapter_video_metrics.rs"
     content = (ROOT / "scripts/video_pipeline_metrics.rs").read_bytes()
     if not metrics.exists() or metrics.read_bytes() != content:
         metrics.write_bytes(content)
-    pacing = tree / "yoodesk_video_pacing.rs"
+    pacing = tree / "desk_adapter_video_pacing.rs"
     content = (ROOT / "scripts/video_pipeline_pacing.rs").read_bytes()
     if not pacing.exists() or pacing.read_bytes() != content:
         pacing.write_bytes(content)
-    output = tree / "yoodesk_video_output.rs"
+    output = tree / "desk_adapter_video_output.rs"
     content = (ROOT / "scripts/video_pipeline_output.rs").read_bytes()
     if not output.exists() or output.read_bytes() != content:
         output.write_bytes(content)
-    timeout = tree / "yoodesk_capture_timeout.rs"
+    timeout = tree / "desk_adapter_capture_timeout.rs"
     content = (ROOT / "scripts/video_capture_timeout.rs").read_bytes()
     if not timeout.exists() or timeout.read_bytes() != content:
         timeout.write_bytes(content)

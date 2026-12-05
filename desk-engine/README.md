@@ -49,7 +49,7 @@ FPS、实际VBR码率、WebSocket RTT、解码耗时与首帧时间；RTT不是�
 
 Linux可先以图形用户运行`web-service/scripts/desktop_stability_gtk.py`，明确设置正确的
 `WAYLAND_DISPLAY`及用户运行目录（依赖GTK3/GObject Introspection）；在运行Node时设置
-`YOODESK_STABILITY_FIXTURE_DIR=$XDG_RUNTIME_DIR/yoodesk-wayland-test`，即加入真实原生应用的
+`DESK_STABILITY_FIXTURE_DIR=$XDG_RUNTIME_DIR/desk-wayland-test`，即加入真实原生应用的
 双向文本/图片剪贴板往返。夹具保存的只是测试指令和布尔结果，不记录原剪贴板内容。
 Windows可在交互桌面运行`desktop_stability_windows.ps1`提供动态画面；完成后关闭夹具窗口。
 
@@ -122,15 +122,15 @@ npx playwright install chromium
 Windows 使用当前已登录桌面的账号运行，可通过该账号的 SSH 运行。先打开宿主机显示器并保持桌面解锁：
 
 ```powershell
-python desktop_stability.py --report windows.json
+python desktop_stability.py --config C:/path/to/config.json --report windows.json
 ```
 
 Linux 安装 GTK 3 的 Python GI 绑定（Ubuntu 为 `python3-gi`、`gir1.2-gtk-3.0`），在目标机运行：
 
 ```bash
-sudo python3 desktop_stability.py --backend drm --browsers-path ~/.cache/ms-playwright --report drm.json
-sudo python3 desktop_stability.py --backend portal --browsers-path ~/.cache/ms-playwright --report portal.json
-sudo python3 desktop_stability.py --backend x11 --browsers-path ~/.cache/ms-playwright --report x11.json
+sudo python3 desktop_stability.py --config /path/to/config.json --backend drm --browsers-path ~/.cache/ms-playwright --report drm.json
+sudo python3 desktop_stability.py --config /path/to/config.json --backend portal --browsers-path ~/.cache/ms-playwright --report portal.json
+sudo python3 desktop_stability.py --config /path/to/config.json --backend x11 --browsers-path ~/.cache/ms-playwright --report x11.json
 ```
 
 默认各做 12 次混合重连和全断开，可用 `--cycles` 和 `--full-cycles` 调整。省略 `--backend` 时测试当前实际后端；X11 需已登录 X11，DRM 需实抓成功。显式要求 Portal/DRM 时，脚本仅在需要时临时修改 DRM 设置并重启服务，结束后恢复原配置。自定义路径使用 `--node`、`--config` 或 `--service`。业务报告与 `*.motion.json` 分开保存；Windows 动画数据来自可见屏幕像素，Linux 来自 GTK 动画心跳。省略 `--report` 会为每次运行生成独立的报告名。

@@ -12,7 +12,7 @@ impl Guard {
         let name: Vec<u16> = "Capture\0".encode_utf16().collect();
         let mut index = 0;
         let handle = unsafe { AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index) };
-        if std::env::var_os("YOODESK_VIDEO_PIPELINE_DIAGNOSTICS").is_some() {
+        if std::env::var_os("DESK_VIDEO_PIPELINE_DIAGNOSTICS").is_some() {
             eprintln!("Desk capture scheduling: mmcss={}", !handle.is_null());
         }
         if handle.is_null() { return None; }

@@ -6,7 +6,7 @@
 # Usage: ci/cross-sysroot-build-mips64el.sh <sysroot-root>
 set -euo pipefail
 root="$1"
-tools=/opt/yoodesk-tools
+tools=/opt/component-tools
 cc="$tools/bin/mips64el-linux-gnuabi64-gcc"
 cxx="$tools/bin/mips64el-linux-gnuabi64-g++"
 [[ -x "$cc" ]] || { echo "mips64el cross GCC missing; run cross-tools.sh first" >&2; exit 1; }

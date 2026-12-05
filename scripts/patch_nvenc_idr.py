@@ -13,9 +13,9 @@ def replace(path: Path, old: str, new: str):
 
 def patch_hwcodec(tree: Path):
     source = tree / "cpp/ffmpeg_vram/ffmpeg_vram_encode.cpp"
-    replace(source, '#include "yoodesk_nvenc_input_pool.h"', '#include "yoodesk_nvenc_input_pool.h"\n#include <atomic>')
+    replace(source, '#include "desk_adapter_nvenc_input_pool.h"', '#include "desk_adapter_nvenc_input_pool.h"\n#include <atomic>')
     replace(source, "void lockContext(void *lock_ctx);", '''static void idr_diagnostic(const char *event) {
-  static const bool enabled = std::getenv("YOODESK_IDR_DIAGNOSTICS") != nullptr;
+  static const bool enabled = std::getenv("DESK_ENGINE_IDR_DIAGNOSTICS") != nullptr;
   static std::atomic<unsigned> records{0};
   if (enabled && records.fetch_add(1, std::memory_order_relaxed) < 512)
     fprintf(stderr, "%s\\n", event);
@@ -116,7 +116,7 @@ def patch_rustdesk(tree: Path):
     if previous in text:
         service.write_bytes(text.replace(previous, anchor, 1).encode("utf-8"))
     replace(service, 'pub const OPTION_REFRESH: &\'static str = "refresh";',
-            'pub const OPTION_REQUEST_IDR: &\'static str = "yoodesk-request-idr";\npub const OPTION_REFRESH: &\'static str = "refresh";')
+            'pub const OPTION_REQUEST_IDR: &\'static str = "desk-adapter-request-idr";\npub const OPTION_REFRESH: &\'static str = "refresh";')
     init = '''    if sp.is_option_true(OPTION_REFRESH) {
         sp.set_option_bool(OPTION_REFRESH, false);
     }'''
@@ -125,7 +125,7 @@ def patch_rustdesk(tree: Path):
     if sp.is_option_true(OPTION_REQUEST_IDR) {
         sp.set_option_bool(OPTION_REQUEST_IDR, false);
     }''')
-    if '        // YooDesk shared subscriber recovery.' in service.read_text(encoding="utf-8"):
+    if '        // Desk adapter shared subscriber recovery.' in service.read_text(encoding="utf-8"):
         return
     anchor = '        // On macOS, a refresh here would destroy a hardware encoder that has been fed a frame but'
     replace(service, anchor, '''        if sp.is_option_true(OPTION_REQUEST_IDR)

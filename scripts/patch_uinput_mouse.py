@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 RESOURCE = Path(__file__).resolve().parents[1] / "engine-patches" / "uinput-mouse-split.rs"
-MARKER = "    // YooDesk split absolute and relative uinput devices."
+MARKER = "    // Split absolute and relative uinput devices."
 
 
 def patch_mouse(tree: Path) -> None:

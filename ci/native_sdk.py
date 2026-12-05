@@ -13,6 +13,8 @@ TARGETS = {"linux-loong64": "loongarch64-unknown-linux-gnu",
            "linux-loong64-oldworld": "loongarch64-unknown-linux-gnu",
            "linux-mips64el": "mips64el-unknown-linux-gnuabi64"}
 VERSION = "v1"
+MANIFEST_NAME = "native-sdk.json"
+LIBRARIES_DIR = "native-libraries"
 OPENH264_SHA = "414f5bd53da84e126dc9449eb6f0003bb6994b2de63c48119b0c9b7a8b28086a"
 DRM_REVISION = "5936a7a88b94aa43516a3dd0eb509d2383f31e2d"
 
@@ -22,8 +24,19 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def package_headers(platform):
-    """Keep public OpenH264 headers usable with already published libraries."""
+def sdk_lock():
+    return json.loads((ROOT / "ci/native-sdk.lock.json").read_text(encoding="utf-8"))
+
+
+def archive_layout(platform):
+    lock = sdk_lock()
+    if platform in lock["platforms"]:
+        layout = lock["platforms"][platform].get("archive_layout", lock["archive_layout"])
+        return layout["manifest"], layout["libraries"]
+    return MANIFEST_NAME, LIBRARIES_DIR
+
+
+def package_headers(platform, libraries=None):
     source = ROOT / "artifacts/openh264-sys2-patched/upstream"
     output = ROOT / "artifacts/native-sdk"
     output.mkdir(parents=True, exist_ok=True)
@@ -31,9 +44,10 @@ def package_headers(platform):
     headers = sorted((source / "codec/api/wels").glob("*.h"))
     if len(headers) != 4:
         raise ValueError("Pinned OpenH264 public headers are incomplete")
+    libraries = libraries or archive_layout(platform)[1]
     with tarfile.open(archive, "w:xz") as bundle:
         for header in headers:
-            info = bundle.gettarinfo(str(header), "yoodesk-native/openh264/include/wels/" + header.name)
+            info = bundle.gettarinfo(str(header), libraries + "/openh264/include/wels/" + header.name)
             info.uid = info.gid = info.mtime = 0
             info.uname = info.gname = ""
             info.mode = 0o644
@@ -45,7 +59,8 @@ def package_headers(platform):
 
 
 def verify(root, platform):
-    manifest = json.loads((root / "yoodesk-native-sdk.json").read_text(encoding="utf-8"))
+    manifest_name, libraries = archive_layout(platform)
+    manifest = json.loads((root / manifest_name).read_text(encoding="utf-8"))
     if manifest["version"] != VERSION or manifest["platform"] != platform:
         raise ValueError("Native SDK version/platform mismatch")
     if manifest["openh264_source_sha256"] != OPENH264_SHA or manifest["drmtap_revision"] != DRM_REVISION:
@@ -55,19 +70,20 @@ def verify(root, platform):
     for name, checksum in manifest["files"].items():
         if digest(root / name) != checksum:
             raise ValueError("Native SDK checksum mismatch: " + name)
+    return root / libraries
 
 
 def package(platform):
     target = TARGETS[platform]
-    root = Path("/opt/yoodesk-tools") / ("sysroot-" + platform.removeprefix("linux-"))
+    root = Path("/opt/component-tools") / ("sysroot-" + platform.removeprefix("linux-"))
     if platform == "linux-loong64-oldworld":
-        root = Path(os.environ["YOODESK_NATIVE_SDK_ROOT"])
-    lock = json.loads((ROOT / "ci/native-sdk.lock.json").read_text(encoding="utf-8"))
+        root = Path(os.environ["NATIVE_SDK_ROOT"])
+    lock = sdk_lock()
     if platform in lock["platforms"]:
         verify(root, platform)
         print("Reused published native SDK:", platform, VERSION)
         return
-    extras = root / "yoodesk-native"
+    extras = root / LIBRARIES_DIR
     h264 = extras / "openh264"
     h264.mkdir(parents=True, exist_ok=True)
     for library in ("common", "processing", "decoder", "encoder"):
@@ -105,7 +121,7 @@ def package(platform):
                 "target": target, "openh264_source_sha256": OPENH264_SHA,
                 "drmtap_revision": DRM_REVISION, "mozjpeg_sys_version": "2.2.2", "files": files,
                 "aom_version": "3.14.1", "runtime_baseline": "2.43" if platform == "linux-loong64" else "2.28"}
-    (root / "yoodesk-native-sdk.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (root / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     output = ROOT / "artifacts/native-sdk"
     output.mkdir(parents=True, exist_ok=True)
     archive = output / ("native-sdk-" + VERSION + "-" + platform + ".tar.xz")
@@ -117,7 +133,7 @@ def package(platform):
     (output / (archive.name + ".sha256")).write_text(checksum + "  " + archive.name + "\n", encoding="utf-8")
     (output / (archive.name + ".json")).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print("Packaged reusable native SDK:", archive.name, checksum)
-    package_headers(platform)
+    package_headers(platform, LIBRARIES_DIR)
 
 
 if __name__ == "__main__":
@@ -126,7 +142,9 @@ if __name__ == "__main__":
     if action == "package":
         package(platform)
     elif action == "verify":
-        verify(Path(sys.argv[3]), platform)
+        print(verify(Path(sys.argv[3]), platform))
+    elif action == "manifest-name":
+        print(archive_layout(platform)[0])
     elif action == "location":
         lock = json.loads((ROOT / "ci/native-sdk.lock.json").read_text(encoding="utf-8"))
         record = lock["platforms"].get(platform)

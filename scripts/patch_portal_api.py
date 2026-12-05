@@ -1,4 +1,4 @@
-"""开放流描述构造与活动用户缓存刷新API；授权/持久化业务位于YooDesk适配层。"""
+"""开放流描述构造与活动用户缓存刷新API；授权/持久化业务位于Desk适配层。"""
 
 from pathlib import Path
 
@@ -63,7 +63,7 @@ def patch(tree: Path) -> None:
     text = path.read_text(encoding="utf-8")
     api = """
 #[cfg(all(target_os = "linux", feature = "drm"))]
-pub fn yoodesk_drm_note_healthy_client_refresh(display_idx: usize) {
+pub fn desk_adapter_drm_note_healthy_client_refresh(display_idx: usize) {
     drm_capturer::note_healthy_client_refresh(display_idx);
 }
 """

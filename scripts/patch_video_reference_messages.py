@@ -7,25 +7,25 @@ ROOT = Path(__file__).resolve().parents[1]
 def patch(tree: Path) -> None:
     for name in ['video_reference_messages', 'video_reference_service', 'video_reference_schedule']:
         source = (ROOT / 'scripts' / f'{name}.rs').read_bytes()
-        target = tree / f'yoodesk_{name}.rs'
+        target = tree / f'desk_adapter_{name}.rs'
         if not target.exists() or target.read_bytes() != source:
             target.write_bytes(source)
     path = tree / 'src/server/video_service.rs'
     original = path.read_text(encoding='utf-8')
     text = original
     old = '            send_conn_ids = sp.send_video_frame(msg);'
-    new = '            send_conn_ids = sp.send_video_frame_shared(yoodesk_video_reference_message(msg, encoder));'
+    new = '            send_conn_ids = sp.send_video_frame_shared(desk_adapter_video_reference_message(msg, encoder));'
     if new not in text:
         if text.count(old) != 1:
             raise RuntimeError('Review shared video metadata publication adapter')
         text = text.replace(old, new, 1)
-    marker = 'mod yoodesk_reference_messages '
+    marker = 'mod desk_adapter_reference_messages '
     if marker not in text:
-        text += '\nmod yoodesk_reference_messages { include!("../../yoodesk_video_reference_messages.rs"); }\n'
-        text += 'include!("../../yoodesk_video_reference_service.rs");\n'
+        text += '\nmod desk_adapter_reference_messages { include!("../../desk_adapter_video_reference_messages.rs"); }\n'
+        text += 'include!("../../desk_adapter_video_reference_service.rs");\n'
     elif text.count(marker) != 1:
         raise RuntimeError('Duplicate shared metadata adapter')
-    schedule_module = 'pub mod yoodesk_reference_schedule { include!("../../yoodesk_video_reference_schedule.rs"); }'
+    schedule_module = 'pub mod desk_adapter_reference_schedule { include!("../../desk_adapter_video_reference_schedule.rs"); }'
     if schedule_module not in text:
         text += '\n' + schedule_module + '\n'
     # One wrapper per shared encoder, not one cadence per viewer. Both live
@@ -36,8 +36,8 @@ def patch(tree: Path) -> None:
         if text.count(setup_anchor) != 1:
             raise RuntimeError('Review shared encoder reference setup')
         text = text.replace(setup_anchor, setup_new, 1)
-    wrapper = '''    let mut encoder = YoodeskReferenceEncoder::new(encoder,
-        sp.is_option_true(YOODESK_REFERENCE_CONTROL_OPTION))?;
+    wrapper = '''    let mut encoder = DeskReferenceEncoder::new(encoder,
+        sp.is_option_true(DESK_REFERENCE_CONTROL_OPTION))?;
 '''
     anchor = '    #[cfg(feature = "vram")]\n    c.set_output_texture(encoder.input_texture());'
     if wrapper not in text:
@@ -47,11 +47,11 @@ def patch(tree: Path) -> None:
     handle = text.index('fn handle_one_frame(')
     end = text.index(') -> ResultType<static_refresh::FrameEncodeResult>', handle)
     signature = text[handle:end]
-    if 'encoder: &mut YoodeskReferenceEncoder' not in signature:
+    if 'encoder: &mut DeskReferenceEncoder' not in signature:
         if signature.count('encoder: &mut Encoder,') != 1:
             raise RuntimeError('Review common input reference wrapper')
         text = text[:handle] + signature.replace('encoder: &mut Encoder,',
-            'encoder: &mut YoodeskReferenceEncoder,', 1) + text[end:]
+            'encoder: &mut DeskReferenceEncoder,', 1) + text[end:]
     service_text, service_original = text, original
     static = tree / 'src/server/video_service/static_refresh.rs'
     original = static.read_text(encoding='utf-8')
@@ -61,13 +61,13 @@ def patch(tree: Path) -> None:
          'codec::{EncoderCfg, BR_BALANCED, BR_BEST, BR_SPEED}'),
         ('codec::{EncoderApi, EncoderCfg, BR_BALANCED}',
          'codec::{Encoder, EncoderApi, EncoderCfg, BR_BALANCED}'),
-        ('        encoder: &mut Encoder,', '        encoder: &mut impl super::YoodeskSharedInput,'),
+        ('        encoder: &mut Encoder,', '        encoder: &mut impl super::DeskSharedInput,'),
         ('!encoder.latency_free()', '!encoder.as_encoder().latency_free()'),
         ('let result = encoder.encode_to_message(frame, ms);', 'let result = encoder.encode_input(frame, ms);'),
         ('if encoder.is_hardware() { encoder.disable(); }',
          'if encoder.as_encoder().is_hardware() { encoder.as_encoder().disable(); }'),
         ('let send_conn_ids = self.sp.send_video_frame(msg);',
-         'let send_conn_ids = self.sp.send_video_frame_shared(super::yoodesk_video_reference_message(msg, encoder.as_encoder()));'),
+         'let send_conn_ids = self.sp.send_video_frame_shared(super::desk_adapter_video_reference_message(msg, encoder.as_encoder()));'),
     ]:
         if new in text:
             continue

@@ -378,7 +378,7 @@ index 000000000..f5f03d26e
 +//! Headless 替换：`feature = "headless"` 时替代 `ui_interface` / `ui_session_interface` /
 +//! `ui_cm_interface`。
 +//!
-+//! 嵌入本库的产品（YooDesk WebService）不使用 RustDesk 的 GUI，但端侧代码仍在几处引用
++//! 嵌入本库的 WebService 不使用 RustDesk 的 GUI，但端侧代码仍在几处引用
 +//! UI 模块的小工具函数。这里只提供这些函数的等价实现，不引入 Sciter/tao/tray-icon 等
 +//! GUI 依赖，因此链接产物里不会出现任何窗口系统代码。
 +//!

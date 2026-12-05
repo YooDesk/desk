@@ -11,7 +11,21 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: YooDesk/common@9064a59be226f40f666b47c01000be7f4d7756d6
+      - name: Read locked common revision
+        id: common-revision
+        shell: bash
+        run: |
+          read -r mode type revision path <<< "$(git ls-tree HEAD -- frontend)"
+          [[ $mode == 160000 && $type == commit && $path == frontend && $revision =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$revision" >> "$GITHUB_OUTPUT"
+      - name: Checkout locked common revision
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/common
+          ref: ${{ steps.common-revision.outputs.sha }}
+          path: frontend
+          token: ${{ secrets.COMMON_READ_TOKEN || github.token }}
+          persist-credentials: false
       - uses: actions/cache/restore@v4
         id: tools
         with:
@@ -22,36 +36,36 @@ jobs:
         shell: bash
         run: |
           source ci/oldworld-toolchain.sh
-          "$YOODESK_OLDWORLD_COMPILER" --version
-          "$YOODESK_OLDWORLD_RUSTC" -vV
+          "$OLDWORLD_COMPILER" --version
+          "$OLDWORLD_RUSTC" -vV
           mkdir -p artifacts/oldworld
           # The old loader's statx probes must see target files, including libc.
           # QEMU's -L prefix does not redirect every filesystem operation.
-          sudo mkdir -p "$YOODESK_OLDWORLD_ROOT/tmp/yoodesk-audit"
-          sudo cp "$YOODESK_OLDWORLD_QEMU" "$YOODESK_OLDWORLD_ROOT/tmp/yoodesk-audit/qemu"
-          sudo cp Cargo.toml "$YOODESK_OLDWORLD_ROOT/tmp/yoodesk-audit/Cargo.toml"
+          sudo mkdir -p "$OLDWORLD_ROOT/tmp/desk-oldworld-audit"
+          sudo cp "$OLDWORLD_QEMU" "$OLDWORLD_ROOT/tmp/desk-oldworld-audit/qemu"
+          sudo cp Cargo.toml "$OLDWORLD_ROOT/tmp/desk-oldworld-audit/Cargo.toml"
           run_guest() {
             local binary="$1"
-            sudo cp "$binary" "$YOODESK_OLDWORLD_ROOT/tmp/yoodesk-audit/program"
-            sudo env QEMU_LD_PREFIX=/ chroot "$YOODESK_OLDWORLD_ROOT" \
-              /tmp/yoodesk-audit/qemu -strace /tmp/yoodesk-audit/program \
+            sudo cp "$binary" "$OLDWORLD_ROOT/tmp/desk-oldworld-audit/program"
+            sudo env QEMU_LD_PREFIX=/ chroot "$OLDWORLD_ROOT" \
+              /tmp/desk-oldworld-audit/qemu -strace /tmp/desk-oldworld-audit/program \
               2> "${binary}.strace"
           }
           printf '#include <stdio.h>\nint main(void) { puts("old-world C runtime OK"); return 0; }\n' > artifacts/oldworld/probe.c
-          "$YOODESK_OLDWORLD_COMPILER" artifacts/oldworld/probe.c -o artifacts/oldworld/probe-c
+          "$OLDWORLD_COMPILER" artifacts/oldworld/probe.c -o artifacts/oldworld/probe-c
           run_guest artifacts/oldworld/probe-c
           cat > artifacts/oldworld/probe.rs <<'RS'
           use std::{fs, net::TcpListener, thread};
           fn main() {
               let listener = TcpListener::bind("127.0.0.1:0").unwrap();
               assert_ne!(listener.local_addr().unwrap().port(), 0);
-              assert!(fs::metadata("/tmp/yoodesk-audit/Cargo.toml").unwrap().is_file());
+              assert!(fs::metadata("/tmp/desk-oldworld-audit/Cargo.toml").unwrap().is_file());
               assert_eq!(thread::spawn(|| 42).join().unwrap(), 42);
               println!("old-world Rust runtime OK");
           }
           RS
-          "$YOODESK_OLDWORLD_RUSTC" artifacts/oldworld/probe.rs --target loongarch64-unknown-linux-gnu \
-            -C linker="$YOODESK_OLDWORLD_COMPILER" -o artifacts/oldworld/probe-rust
+          "$OLDWORLD_RUSTC" artifacts/oldworld/probe.rs --target loongarch64-unknown-linux-gnu \
+            -C linker="$OLDWORLD_COMPILER" -o artifacts/oldworld/probe-rust
           run_guest artifacts/oldworld/probe-rust
           for binary in artifacts/oldworld/probe-c artifacts/oldworld/probe-rust; do
             readelf -h -l -V "$binary"
@@ -71,8 +85,8 @@ jobs:
           done
           # Compare the crates.io libc layouts used by our workspace with the
           # actual old-world C headers before compiling product dependencies.
-          export RUSTC="$YOODESK_OLDWORLD_RUSTC"
-          export CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_LINKER="$YOODESK_OLDWORLD_COMPILER"
+          export RUSTC="$OLDWORLD_RUSTC"
+          export CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_LINKER="$OLDWORLD_COMPILER"
           mkdir -p artifacts/oldworld/libc-probe/src
           cat > artifacts/oldworld/libc-layout.c <<'C'
           #include <stddef.h>
@@ -103,7 +117,7 @@ jobs:
                        offset_of!(libc::sigaction, sa_flags), size_of::<libc::sigset_t>());
           }
           RS
-          "$YOODESK_OLDWORLD_COMPILER" artifacts/oldworld/libc-layout.c -o artifacts/oldworld/libc-layout-c
+          "$OLDWORLD_COMPILER" artifacts/oldworld/libc-layout.c -o artifacts/oldworld/libc-layout-c
           "$oldworld_tools/upstream-cargo/bin/cargo" build --manifest-path artifacts/oldworld/libc-probe/Cargo.toml \
             --target loongarch64-unknown-linux-gnu
           run_guest artifacts/oldworld/libc-layout-c > artifacts/oldworld/layout-c.txt
@@ -114,8 +128,10 @@ jobs:
         shell: bash
         run: |
           mkdir -p artifacts/oldworld-toolchain
-          python3 - <<'PY'
+          package=toolchain-linux-loong64-oldworld-v2
+          python3 - "$package" <<'PY'
           import json, os
+          import sys
           from pathlib import Path
           root = Path('.ci-cache/oldworld')
           record = {
@@ -132,17 +148,17 @@ jobs:
           }
           payload = json.dumps(record, indent=2) + '\n'
           (root / 'oldworld-toolchain.json').write_text(payload)
-          Path('artifacts/oldworld-toolchain/yoodesk-toolchain-linux-loong64-oldworld-v1.json').write_text(payload)
+          (Path('artifacts/oldworld-toolchain') / (sys.argv[1] + '.json')).write_text(payload)
           PY
           tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -I 'xz -T0' \
-            -cf artifacts/oldworld-toolchain/yoodesk-toolchain-linux-loong64-oldworld-v1.tar.xz \
+            -cf "artifacts/oldworld-toolchain/$package.tar.xz" \
             -C .ci-cache/oldworld toolchain rust qemu-oldworld oldworld-toolchain.json
-          (cd artifacts/oldworld-toolchain && sha256sum *.tar.xz > yoodesk-toolchain-linux-loong64-oldworld-v1.tar.xz.sha256)
+          (cd artifacts/oldworld-toolchain && sha256sum "$package.tar.xz" > "$package.tar.xz.sha256")
       - name: Publish immutable toolchain for downstream repositories
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: oldworld-toolchain-v1
-          name: LoongArch old-world ABI 1.0 toolchain v1
+          tag_name: oldworld-toolchain-v2
+          name: LoongArch old-world ABI 1.0 toolchain v2
           target_commitish: ${{ github.sha }}
           make_latest: false
           overwrite_files: false

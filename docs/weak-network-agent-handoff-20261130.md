@@ -152,13 +152,13 @@ start.py 默认 Gateway 构建从每次 runtime 时间戳目录改到 scripts/de
 
 小压力窗 motion.ps1 的 paint／visible 计数不证明它进入采集画面。后来全窗口动态源恢复持续出帧。当前只读检查 inputDesktop 可用且与测试线程相同，remoteSession=false，未证明锁屏原因。对照见 artifacts/carrier-resume-media-progress-comparison.json。仍不能断言已排除一切采集／编码缺陷。
 
-已新增 scripts/desk_acceptance/owned_smoke_source.mjs：合成20Hz全窗口源、只操作自己的夹具窗口、归属检查及 observe_motion.py 只读遥测，不保存桌面像素／标题／身份。YOODESK_MEDIA_SMOKE_OWNED_SOURCE=1 与 --media-smoke-motion 小压力窗互斥；已实际通过上述基础业务。它不替代 FPS 或真实输入门槛。观察器允许独立 smoke fixture 标题前缀。
+已新增 scripts/desk_acceptance/owned_smoke_source.mjs：合成20Hz全窗口源、只操作自己的夹具窗口、归属检查及 observe_motion.py 只读遥测，不保存桌面像素／标题／身份。DESK_ACCEPTANCE_MEDIA_SMOKE_OWNED_SOURCE=1 与 --media-smoke-motion 小压力窗互斥；已实际通过上述基础业务。它不替代 FPS 或真实输入门槛。观察器允许独立 smoke fixture 标题前缀。
 
 ## 停止前最后写的代码：尚未运行
 
 **scripts/desk_acceptance/carrier_resume_cut.mjs** 已写好，并接入 media_smoke.mjs／start.py：
 
-- YOODESK_MEDIA_CARRIER_RESUME_CUT=1 要求恢复模式和 owned source。
+- DESK_ACCEPTANCE_MEDIA_CARRIER_RESUME_CUT=1 要求恢复模式和 owned source。
 - 通过固定 bootstrap label 找到交互 PC，只关闭这一条；不关闭 bulk／media。
 - 五秒总界限内检查原业务查询200、interactive.path=websocket、视频新增超过5帧且仍为独立媒体／fallback0，decode／chunk错误0。
 - 只执行了 node --check 和 Python py_compile，**没有运行该新 probe，也没有其行为测试结果**。不要写成“恢复切断通过”。
@@ -188,17 +188,17 @@ $env:YOODESK_LAB_CARRIER_LANES='1'
 $env:YOODESK_LAB_CARRIER_RESUME='1'
 $env:YOODESK_LAB_FILE_CREDENTIALS='1'
 $env:YOODESK_MEDIA_V2='1'
-$env:YOODESK_MEDIA_CARRIER_LANES='1'
-$env:YOODESK_MEDIA_CARRIER_RESUME='1'
-$env:YOODESK_MEDIA_SMOKE_OWNED_SOURCE='1'
+$env:DESK_ACCEPTANCE_MEDIA_CARRIER_LANES='1'
+$env:DESK_ACCEPTANCE_MEDIA_CARRIER_RESUME='1'
+$env:DESK_ACCEPTANCE_MEDIA_SMOKE_OWNED_SOURCE='1'
 $env:YOODESK_MEDIA_V2_DIAGNOSTICS='1'
 $env:YOODESK_MEDIA_BRIDGE_DIAGNOSTICS='1'
 # 下一步；未运行过：
-$env:YOODESK_MEDIA_CARRIER_RESUME_CUT='1'
+$env:DESK_ACCEPTANCE_MEDIA_CARRIER_RESUME_CUT='1'
 python scripts/desk_acceptance/start.py --gateway ../desk/artifacts/media-p3/gateway-carrier-resume-stream.exe --connector ../desk/artifacts/media-p3/connector-carrier-media-progress-lab.exe --web-service ../desk/artifacts/media-p3/reference-policy-v1-host.exe --desk-library ../desk/artifacts/media-p3/host-retired-proof-desk.dll --media-smoke --media-wire-version 2 --media-path turn --fps 20 --bitrate-bps 4000000 --video-reference-policy-v1 1 *> ../desk/artifacts/carrier-resume-interactive-cut-runtime.log
 ```
 
-运行期间及时附着 sample_process_tree.ps1；不要用缺失的进程句柄或过短采样推断资源验收。不要并发跑互相抢占桌面的实验。物理 FPS 还需显式 YOODESK_MEDIA_PROFILE=dependency2；--media-wire-version 2 不会替代这项环境选择，已保留一次漏配置的测量前失败。
+运行期间及时附着 sample_process_tree.ps1；不要用缺失的进程句柄或过短采样推断资源验收。不要并发跑互相抢占桌面的实验。物理 FPS 还需显式 DESK_ACCEPTANCE_MEDIA_PROFILE=dependency2；--media-wire-version 2 不会替代这项环境选择，已保留一次漏配置的测量前失败。
 
 ## 还差多少：至少七大类，没有可审核的完成百分比
 

@@ -6,7 +6,7 @@ kind="${1:?component required}"
 workspace="$PWD"
 platform=linux-loong64-oldworld
 target=loongarch64-unknown-linux-gnu
-tools=/opt/yoodesk-oldworld
+tools=/opt/component-oldworld
 # Match the existing disposable GitHub runner cleanup before engine builds.
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet
@@ -34,9 +34,9 @@ if [[ ! -f "$archive" ]] || ! echo "$sdk_sha  $archive" | sha256sum -c - >/dev/n
 fi
 tar -xJf "$archive" -C "$tools"
 bash ci/oldworld-cargo.sh "$tools" "$workspace/.ci-cache/oldworld-upstream-cargo.tar.xz"
-export YOODESK_OLDWORLD_TOOLS="$tools"
-export YOODESK_OLDWORLD_ROOT="$tools/toolchain/sysroot"
-root="$YOODESK_OLDWORLD_ROOT"
+export OLDWORLD_TOOLS="$tools"
+export OLDWORLD_ROOT="$tools/toolchain/sysroot"
+root="$OLDWORLD_ROOT"
 if [[ "$kind" == desk ]]; then
     sdk_record=$(python3 ci/native_sdk.py location "$platform")
     if [[ -n "$sdk_record" ]]; then
@@ -47,9 +47,9 @@ if [[ "$kind" == desk ]]; then
             echo "$native_sha  $native_archive" | sha256sum -c -
         fi
         tar -xJf "$native_archive" -C "$root"
-        python3 ci/native_sdk.py verify "$platform" "$root"
-        export OPENH264_LIB_DIR="$root/yoodesk-native/openh264"
-        export MOZJPEG_LIB_DIR="$root/yoodesk-native/mozjpeg"
+        native_sdk_libraries=$(python3 ci/native_sdk.py verify "$platform" "$root")
+        export OPENH264_LIB_DIR="$native_sdk_libraries/openh264"
+        export MOZJPEG_LIB_DIR="$native_sdk_libraries/mozjpeg"
     fi
 fi
 python3 ci/oldworld-sysroot.py "$root" "$workspace/.ci-cache/oldworld-debs"
@@ -66,7 +66,7 @@ export CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS='-C code-model=large
 export CFLAGS_loongarch64_unknown_linux_gnu='-mcmodel=large'
 export CXXFLAGS_loongarch64_unknown_linux_gnu='-mcmodel=large'
 export CC="$CC_loongarch64_unknown_linux_gnu" CXX="$CXX_loongarch64_unknown_linux_gnu"
-export YOODESK_BINDGEN_CLANG="$CC_loongarch64_unknown_linux_gnu"
+export ENGINE_BINDGEN_CLANG="$CC_loongarch64_unknown_linux_gnu"
 export HOST_CC=/usr/bin/gcc HOST_CXX=/usr/bin/g++
 export CC_x86_64_unknown_linux_gnu=/usr/bin/gcc CXX_x86_64_unknown_linux_gnu=/usr/bin/g++
 export AR_x86_64_unknown_linux_gnu=/usr/bin/ar
@@ -84,7 +84,7 @@ rustc -vV
 # /opt is outside the source tree, so these mounts cannot recurse into the root.
 sudo mkdir -p "$root$workspace" "$root/proc" "$root/dev" "$root/tmp"
 sudo chmod 1777 "$root/tmp"
-sudo cp "$tools/qemu-oldworld/bin/qemu-loongarch64" "$root/tmp/yoodesk-qemu"
+sudo cp "$tools/qemu-oldworld/bin/qemu-loongarch64" "$root/tmp/component-qemu"
 mounts=()
 cleanup() {
     python3 "$workspace/ci/oldworld-binfmt.py" remove || true
@@ -98,15 +98,15 @@ export CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_RUNNER="python3 $workspace/ci/
 if [[ "$kind" == desk ]]; then
     bash ci/oldworld-codecs.sh
     export AOM_STATIC=1 LIBYUV_STATIC=1
-    export YOODESK_STATIC_AOM_DIR="$root/usr/lib/loongarch64-linux-gnu"
-    export YOODESK_STATIC_YUV_DIR="$YOODESK_STATIC_AOM_DIR"
+    export DESK_STATIC_AOM_DIR="$root/usr/lib/loongarch64-linux-gnu"
+    export DESK_STATIC_YUV_DIR="$DESK_STATIC_AOM_DIR"
     # Loongnix 20's libdrm 2.4.97 lacks drmModeFB2; retain X11/Portal capture.
-    export YOODESK_SKIP_DRMTAP=1
+    export DESK_SKIP_DRMTAP=1
     export SODIUM_LIB_DIR="$root/usr/lib/loongarch64-linux-gnu"
-    export YOODESK_NATIVE_SDK_ROOT="$root"
+    export NATIVE_SDK_ROOT="$root"
     python3 ci/audit_engine_sysroot.py --root "$root" --platform "$platform" \
         --check-headers --report "artifacts/sysroot-audit-$platform.json"
-    if [[ "${YOODESK_SYSROOT_AUDIT_ONLY:-0}" == 1 ]]; then
+    if [[ "${SYSROOT_AUDIT_ONLY:-0}" == 1 ]]; then
         mkdir -p dist
         cp "artifacts/sysroot-audit-$platform.json" dist/
         exit 0
@@ -127,10 +127,10 @@ if [[ "$kind" == desk ]]; then
         fi
         exit 1
     fi
-    export YOODESK_DESK_ENGINE_LIB_DIR="$workspace/desk-engine/target/$target/release"
-    export YOODESK_DESK_ENGINE=1
+    export DESK_ENGINE_LIB_DIR="$workspace/desk-engine/target/$target/release"
+    export DESK_PACKAGE_ENGINE=1
     mkdir -p target/release
-    cp "$root/usr/share/doc/yoodesk-codecs/"LICENSE.static-* target/release/
+    cp "$root/usr/share/doc/component-codecs/"LICENSE.static-* target/release/
 fi
 cargo build --locked --release --lib
 python3 ci/oldworld-binfmt.py "$tools/qemu-oldworld/bin/qemu-loongarch64"

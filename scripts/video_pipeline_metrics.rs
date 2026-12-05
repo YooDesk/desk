@@ -15,7 +15,7 @@ pub struct Metrics {
 
 impl Metrics {
     pub fn new() -> Self {
-        Self { enabled: std::env::var_os("YOODESK_VIDEO_PIPELINE_DIAGNOSTICS").is_some(), start: Instant::now(), captured: 0, encoded: 0, capture_us: 0, encode_us: 0, control_us: 0, wait_us: 0, empty: 0, encode_max_us: 0 }
+        Self { enabled: std::env::var_os("DESK_VIDEO_PIPELINE_DIAGNOSTICS").is_some(), start: Instant::now(), captured: 0, encoded: 0, capture_us: 0, encode_us: 0, control_us: 0, wait_us: 0, empty: 0, encode_max_us: 0 }
     }
     pub fn capture(&mut self, elapsed: Duration) {
         self.captured += 1;

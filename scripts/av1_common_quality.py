@@ -65,7 +65,7 @@ def main():
         if event.get('reason') == 'build-finished':
             finished = event.get('success') is True
         if (event.get('reason') == 'compiler-artifact' and event.get('executable') and
-                event.get('target', {}).get('name') == 'yoodesk_desk_engine' and
+                event.get('target', {}).get('name') == 'desk_engine' and
                 event.get('profile', {}).get('test')):
             artifacts.append(Path(event['executable']))
     if not finished or len(artifacts) != 1:
@@ -73,9 +73,9 @@ def main():
     binary = artifacts[0]
     args.output.mkdir(parents=True)
     base = {key: value for key, value in os.environ.items()
-            if not key.startswith('YOODESK_AV1_REFERENCE_')}
-    base.update(YOODESK_AV1_REFERENCE_METRICS='1', YOODESK_AV1_REFERENCE_REQUEST_IDR='1',
-                YOODESK_AV1_REFERENCE_SIZE='2560x1440', YOODESK_AV1_REFERENCE_METRIC_FRAMES=str(args.frames))
+            if not key.startswith('DESK_TEST_AV1_REFERENCE_')}
+    base.update(DESK_TEST_AV1_REFERENCE_METRICS='1', DESK_TEST_AV1_REFERENCE_REQUEST_IDR='1',
+                DESK_TEST_AV1_REFERENCE_SIZE='2560x1440', DESK_TEST_AV1_REFERENCE_METRIC_FRAMES=str(args.frames))
     contract = {'scope': f'{args.frames} synthetic unpaced frames, {args.frames - 8} measured; weighted420 PSNR proxy only; excludes subjective quality, paced throughput, desktop FPS and network acceptance',
                 'objective': {'target': 'shared-q2', 'toleranceDb': 0.05},
                 'plan': PLAN, 'binarySha256': digest(binary),
@@ -88,10 +88,10 @@ def main():
     rows = []
     for label, quality, shared in PLAN:
         report = (args.output / (label + '.json')).resolve()
-        env = dict(base, YOODESK_AV1_REFERENCE_QUALITY=quality,
-                   YOODESK_AV1_REFERENCE_REPORT=str(report))
+        env = dict(base, DESK_TEST_AV1_REFERENCE_QUALITY=quality,
+                   DESK_TEST_AV1_REFERENCE_REPORT=str(report))
         if shared:
-            env.update(YOODESK_AV1_REFERENCE_NONREFERENCE='1', YOODESK_AV1_REFERENCE_SHARED_SCHEDULE='1')
+            env.update(DESK_TEST_AV1_REFERENCE_NONREFERENCE='1', DESK_TEST_AV1_REFERENCE_SHARED_SCHEDULE='1')
         with (args.output / (label + '.log')).open('xb') as output:
             result = subprocess.run([str(binary), '--exact', TEST, '--ignored', '--nocapture', '--test-threads=1'],
                                     cwd=root / 'desk-engine', env=env, stdout=output, stderr=subprocess.STDOUT,

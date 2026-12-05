@@ -31,7 +31,7 @@ encoding, network loss, decoder, resource and physical input/FPS acceptance.
 
 ## Shared input scheduling (default disabled)
 
-The common capture service now owns one `YoodeskReferenceEncoder` per shared
+The common capture service now owns one `DeskReferenceEncoder` per shared
 encoder. Its bounded cadence requests a non-reference input every third
 successfully accepted input only after the codec accepts explicit configuration
 before its first input. Errors do not advance the cadence or consume a prepared
@@ -44,7 +44,7 @@ Static refinement must not coerce the wrapper to a plain encoder and bypass its
 cadence; its publication also uses the exact-message sidecar. Encoder quality,
 shared QoS, worker/FFI layouts and network descriptions remain unchanged.
 
-The private service option `yoodesk-controlled-reference` is absent/false by
+The private service option `desk-controlled-reference` is absent/false by
 default. Operator configuration `video_reference_policy_v1: 1` now reaches the
 shared service through a versioned SDK setter and negotiated worker command;
 configuration and subscribe bind to one worker generation. Default serialization

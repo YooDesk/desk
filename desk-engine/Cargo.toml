@@ -1,9 +1,9 @@
 [package]
-name = "yoodesk-desk-engine"
+name = "desk-engine"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "YooDesk desk engine: RustDesk endpoint capabilities behind a small, stable FFI"
+description = "Desk engine: RustDesk endpoint capabilities behind a small, stable FFI"
 
 # 独立 workspace：RustDesk 的依赖图（含其 fork 的 webrtc/tungstenite）与 WebService 自身
 # 的依赖图互不影响。产物是静态库，只由 desk 插件链接。
@@ -11,7 +11,7 @@ description = "YooDesk desk engine: RustDesk endpoint capabilities behind a smal
 resolver = "2"
 
 [lib]
-name = "yoodesk_desk_engine"
+name = "desk_engine"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]

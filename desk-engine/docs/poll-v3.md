@@ -2,7 +2,7 @@
 
 `yd_engine_poll_v3` is an additive internal C ABI. The original `Frame`,
 `yd_engine_poll` and `yd_engine_poll_v2` remain unchanged. The header is
-[`yoodesk_engine_v3.h`](../include/yoodesk_engine_v3.h). This is not a network
+[`desk_engine_v3.h`](../include/desk_engine_v3.h). This is not a network
 protocol extension or permission to enable the reference encoder candidate.
 
 The caller owns both output buffers. A successful call copies one frame and its

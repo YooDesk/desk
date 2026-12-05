@@ -24,7 +24,7 @@ RTC两处format宏括号告警已通过等价语法修正解决，RTC严格lib C
 
 ## 最新：复用服务时隔离输出与日志窗口
 
-旧重复入口把轮次开始后新增的runtime文件全部搬走，无法区分探针输出和后台新建的服务journal/state，已改为每轮创建 `smoke-runs/case-XX`，通过 `YOODESK_MEDIA_SMOKE_EVIDENCE_DIR` 让探针直接写入。不再搬动任何服务文件。证书、访问密钥、LAN访问检查仍读原runtime；共享文件/取消/撤权scratch、源归属日志、进度和最终报告写当前case。默认单轮继续写原runtime。输出目录必须是真实存在且位于runtime内部的目录，根目录/外部路径/文件被拒绝。
+旧重复入口把轮次开始后新增的runtime文件全部搬走，无法区分探针输出和后台新建的服务journal/state，已改为每轮创建 `smoke-runs/case-XX`，通过 `DESK_ACCEPTANCE_MEDIA_SMOKE_EVIDENCE_DIR` 让探针直接写入。不再搬动任何服务文件。证书、访问密钥、LAN访问检查仍读原runtime；共享文件/取消/撤权scratch、源归属日志、进度和最终报告写当前case。默认单轮继续写原runtime。输出目录必须是真实存在且位于runtime内部的目录，根目录/外部路径/文件被拒绝。
 
 Host摘要改为按Global/Edge角色读取，并以本轮浏览器探针启动时的字节偏移建立窗口，只纳入之后新增的完整日志行；忽略开始前未完成的旧行及当前仍未完成的尾行，日志截断/替换报错。它保证不读取窗口前的旧证据，不是按business ID匹配日志；若旧会话在窗口后才异步结束仍需在真实复用时验证归属，不能据此声称业务级日志关联已全部完成。
 

@@ -114,7 +114,7 @@ artifacts/carrier-media-route-validation.json记录两个失败及新旧候选�
 
 上一轮为进展（真实三PC联通及原长测失败）。本轮重验现有源与runtime085938：原六查询成功、第七5019.5ms超时，fence9也5011ms超时，末次查询期间decoded452未增长；此失败继续有效。没有以滞后media=true标志声明视频持续。
 
-修改仅为定位与构建：rtc-sctp既有有界恢复日志增加进程内association计数（1..32），live与tail共用同编号，保持32历史槽／2048live／每槽64tail与原恢复策略；不输出授权／地址／流身份。浏览器可靠传输记录增加已知lane枚举和fixturePeer数字，UDP代理统计保留fixturePeer，用于精确关联浏览器角色与代理；Native association编号按首次诊断分配，不得按编号／顺序推断角色。启用原YOODESK_SCTP_RECOVERY_DIAGNOSTICS和MEDIA_BRIDGE_DIAGNOSTICS获取SCTP／UDP／fence证据，未调整RTO或五秒期限。低RTT的延迟ACK与RTO下限是否相互触发误重传仅是待验证方向，未改策略。
+修改仅为定位与构建：rtc-sctp既有有界恢复日志增加进程内association计数（1..32），live与tail共用同编号，保持32历史槽／2048live／每槽64tail与原恢复策略；不输出授权／地址／流身份。浏览器可靠传输记录增加已知lane枚举和fixturePeer数字，UDP代理统计保留fixturePeer，用于精确关联浏览器角色与代理；Native association编号按首次诊断分配，不得按编号／顺序推断角色。启用原SCTP_RECOVERY_DIAGNOSTICS和MEDIA_BRIDGE_DIAGNOSTICS获取SCTP／UDP／fence证据，未调整RTO或五秒期限。低RTT的延迟ACK与RTO下限是否相互触发误重传仅是待验证方向，未改策略。
 
 候选connector-carrier-recovery-static-lab.exe用一致RUSTFLAGS=-C target-feature=+crt-static及显式Windows target隔离构建（592c5d0b...），不再出现上一实验候选的混合CRT链接警告。PE导入仅9个系统DLL，未见动态CRT导入；不代表完整发布矩阵通过。默认workspace Native b79f253d哈希复核保留。SCTP全套196通过、1原有忽略，doc1通过；既有浏览器传输／UDP恢复诊断5测试通过。源码快照carrier-association-source-snapshot与sha256.json，vendor PATCHES更新，未格式化vendor。
 
@@ -314,7 +314,7 @@ Added Native generic WS control read/write timing only, no business JSON parsing
 
 Paired run14782/runtime045635940860Z then failed actual loss at12samples/~61.21sec, not startup. Host fence8 begun/written1796014682134; Native generictextcontrol8 (63bytes/opcode129) read AND written same Unixms2134. Host exits fence-timeout4687157 (+5023ms); browser receives fence4687825 (+5691ms), resets/ACK-enqueues within0.2ms with local buffered0. Native EOF followsHost6ms, criticaleventlater. Thus this sample excludes Native control-read loop and write_metered wait as multi-second source; remaining segment is after Native writes, including reliable carrier/yamux/RTC/browser scheduling. No SDK ACK refusal. All12controlqueries200/samebusiness,max2685.2ms,normalgap1,originalbusiness preserved/mediafallback1. Its complete sanitized/resource evidence archive still to finalize. No semantic fix or timeout increase.
 
-Added fixture reliable_delivery_trace.mjs: every1s gets only fixed numeric RTC transport/selected-pair/data-channel counters and timer/query intervals; fixed roles include mainbusiness and media channels, no payload reads/labels/IDs/addresses/error text. Max16peers/16channels/192latest samples, failure counts only, timers stop atpeerclose. Two privacy/bounds/forwarding/timer tests plus existing4channel/fence tests =6passed. No product source/binary change for this browser helper. Also persist UDP start counters for future failure-window deltas. Current long protocol diagnostic81938 live (reliable-delivery-sctp-strict-loss10-600s*) with same4fa/adcc and existing bounded4096 YOODESK_SCTP_RECOVERY_DIAGNOSTICS=1, original600s/10%7823/strict discard and process sampler. Pre-run center metadata Shell_SystemDialog; this is protocol-only/noninteractive/no external-pixel sampling, not physical ownership acceptance. Preserve startup gate and all original checks. Prior runners terminal; poll81938, do not restart. Full P1–P6 goal incomplete, no deployment/push/installed-service changes or E:/YooDesk writes.
+Added fixture reliable_delivery_trace.mjs: every1s gets only fixed numeric RTC transport/selected-pair/data-channel counters and timer/query intervals; fixed roles include mainbusiness and media channels, no payload reads/labels/IDs/addresses/error text. Max16peers/16channels/192latest samples, failure counts only, timers stop atpeerclose. Two privacy/bounds/forwarding/timer tests plus existing4channel/fence tests =6passed. No product source/binary change for this browser helper. Also persist UDP start counters for future failure-window deltas. Current long protocol diagnostic81938 live (reliable-delivery-sctp-strict-loss10-600s*) with same4fa/adcc and existing bounded4096 SCTP_RECOVERY_DIAGNOSTICS=1, original600s/10%7823/strict discard and process sampler. Pre-run center metadata Shell_SystemDialog; this is protocol-only/noninteractive/no external-pixel sampling, not physical ownership acceptance. Preserve startup gate and all original checks. Prior runners terminal; poll81938, do not restart. Full P1–P6 goal incomplete, no deployment/push/installed-service changes or E:/YooDesk writes.
 
 ### User explicitly ready: paired-stage strict-loss recheck resumed (live)
 
@@ -374,7 +374,7 @@ Sanitized full report/component hashes/paired diagnostics/supplement: artifacts/
 
 Previous goal turn made progress (confirmed Host ack-sdk initiating exit plus final SDK87/plugin205 diagnostic regression and new ce3fe candidate). Added fixture-only observe_motion.py: read-only1Hz, maximum600 rows, parent process handle pins actual parent lifetime; exits on parent/window loss. Only fixed class enums/booleans/numeric time/ordinal, no pixels/input/activation/window changes/titles/PIDs/paths in rows. FPS runner starts/stops it and adds source-sample UTC; original measurement/gates unchanged. start.py hashes helper. Syntax checks pass. Actual own Tk fixture short smoke4rows verifies existing then destroyed window/normal exit.
 
-Original policy0/v2/STUN144FPS/142floor/0-5%50inputs/64MiB/min10overlap ce3fe candidate session30695/runtime033821624176Z live; explicit existing YOODESK_MEDIA_WAKE_DISPLAY=1 wakes only own fixture, no unlock/saved power changes. Other components unchanged. Initial observer failed because Edge appends an OS window-title suffix; preimage artifacts/observe-motion-exact-title-before.py retained and runtime initial hash remains valid. Corrected helper accepts exact generated title or title plus delimiter/browser suffix; suffix short fixture smoke4rows exit0. Started supplemental metadata-only observer session48276 attached to the same live fixture parent, output motion-ownership-supplement.jsonl and source hash file. Initial interval is missing and must not be claimed covered. Supplemental current rows confirm own foreground/center/visible/not minimized. Primary observer failure must remain in report; no acceptance/root cause inferred. Poll both handles, do not restart. No product source/build change or new full-test count. Full goal remains active, no deployment/push/installed-service changes or E:/YooDesk writes.
+Original policy0/v2/STUN144FPS/142floor/0-5%50inputs/64MiB/min10overlap ce3fe candidate session30695/runtime033821624176Z live; explicit existing DESK_ACCEPTANCE_MEDIA_WAKE_DISPLAY=1 wakes only own fixture, no unlock/saved power changes. Other components unchanged. Initial observer failed because Edge appends an OS window-title suffix; preimage artifacts/observe-motion-exact-title-before.py retained and runtime initial hash remains valid. Corrected helper accepts exact generated title or title plus delimiter/browser suffix; suffix short fixture smoke4rows exit0. Started supplemental metadata-only observer session48276 attached to the same live fixture parent, output motion-ownership-supplement.jsonl and source hash file. Initial interval is missing and must not be claimed covered. Supplemental current rows confirm own foreground/center/visible/not minimized. Primary observer failure must remain in report; no acceptance/root cause inferred. Poll both handles, do not restart. No product source/build change or new full-test count. Full goal remains active, no deployment/push/installed-service changes or E:/YooDesk writes.
 
 ### 2026-11-30 physical lifecycle recheck: real ACK-SDK exit captured
 
@@ -481,7 +481,7 @@ $env:RUSTFLAGS='-C target-feature=+crt-static'
 $env:VCPKG_ROOT='E:/YooDeskGroup/desk/artifacts/hardware-pipeline/windows-sdk-46030739026'
 $env:VCPKG_INSTALLED_ROOT=$env:VCPKG_ROOT+'/installed'
 $env:LIBCLANG_PATH='C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin'
-$env:YOODESK_ENGINE_CARGO_ARGS='--offline'
+$env:DESK_ENGINE_CARGO_ARGS='--offline'
 ```
 
 SDK 构建：Desk 目录 `python -I scripts/build_engine.py`。主机带 SDK 测试/构建使用 `cargo test/build --release --locked --offline --target x86_64-pc-windows-msvc`；无 SDK 完整库回归加 `--no-default-features --lib`。不要将无 feature 回归误称为 SDK 运行验证。真实验收的入口及参数见 `video-network-testing.md` 和既有 `gateway/scripts/desk_acceptance/start.py`。
@@ -507,7 +507,7 @@ SDK 构建：Desk 目录 `python -I scripts/build_engine.py`。主机带 SDK 测
 - 失败运行：`gateway/scripts/desk_acceptance/runtime-20261128T232445333142Z`、`runtime-20261128T232556391075Z`，各自保留 `media-fps.json`。无有效 v2 FPS、丢包或恢复测量。测试进程均已退出。
 - 已通过异步问题请用户处理该系统对话框；不要自动关闭不属于夹具的窗口，不要把显示器唤醒确认当作遮挡已消除。
 
-真实验收必须显式选择这轮二进制：Gateway `desk/artifacts/media-p3/v2-resume-gateway.exe`，WebService `webservice/target/x86_64-pc-windows-msvc/release/web-service.exe`，Connector `connector/target/x86_64-pc-windows-msvc/release/connector-http.exe`，Desk DLL 如上；历史无 target 子目录的 WebService 会拒绝 144 FPS。入口 `python scripts/desk_acceptance/start.py`（不带 `-I`，当前 bcrypt 在用户 site），设置 `YOODESK_MEDIA_V2=1`、`YOODESK_MEDIA_PROFILE=dependency2`。不要输出运行配置、身份密钥和邀请内容。
+真实验收必须显式选择这轮二进制：Gateway `desk/artifacts/media-p3/v2-resume-gateway.exe`，WebService `webservice/target/x86_64-pc-windows-msvc/release/web-service.exe`，Connector `connector/target/x86_64-pc-windows-msvc/release/connector-http.exe`，Desk DLL 如上；历史无 target 子目录的 WebService 会拒绝 144 FPS。入口 `python scripts/desk_acceptance/start.py`（不带 `-I`，当前 bcrypt 在用户 site），设置 `YOODESK_MEDIA_V2=1`、`DESK_ACCEPTANCE_MEDIA_PROFILE=dependency2`。不要输出运行配置、身份密钥和邀请内容。
 
 后续：先解决桌面夹具遮挡，再完成 v2 正常/丢包/refresh/回执拒绝/可靠回退实测；接着按原计划处理共享 SID、输入长尾、LTR、多观众和 codec 验收。当前所有新改动仍未提交，未部署、未推送。
 
@@ -526,7 +526,7 @@ SDK 构建：Desk 目录 `python -I scripts/build_engine.py`。主机带 SDK 测
 ## 实际 UDP 丢包与 SDK 回执结算（2026-11-29）
 
 - 主机新增默认关闭的 `YOODESK_MEDIA_V2_DIAGNOSTICS=1`：流销毁时输出 `media_v2_summary`，仅含 admittedRequired/admittedDisposable/decodedAcks/discardedMessages 计数，每进程最多 128 条。无身份、PTS、消息 ID 或画面；SDK 调用失败、重放、非法批次均不增加成功计数。
-- `YOODESK_MEDIA_SMOKE_LOSS=1` 在 STUN 冒烟中启用真实 UDP 代理丢包，要求显式 `YOODESK_NVENC_REFERENCE_MODE=manual` 与上述诊断。主机分类实际非参考 P，浏览器正常接收器自行生成回执；不在 JS 接收回调中伪造缺帧。仍无 FPS、画质或物理呈现结论。
+- `DESK_ACCEPTANCE_MEDIA_SMOKE_LOSS=1` 在 STUN 冒烟中启用真实 UDP 代理丢包，要求显式 `DESK_ENGINE_NVENC_REFERENCE_MODE=manual` 与上述诊断。主机分类实际非参考 P，浏览器正常接收器自行生成回执；不在 JS 接收回调中伪造缺帧。仍无 FPS、画质或物理呈现结论。
 - 首轮 `runtime-20261128T234350074031Z`：10 秒配置 10% 随机 UDP 丢包，229 个数据报被丢弃，10 帧真实回执成功结算，epoch 保持 4，无解码/分片错误和非预期回退。
 - 检查取消路径又发现并修复独占租约寿命：取消等待者不会取消已运行的 `spawn_blocking` SDK 操作。独占订阅 guard 现在由 Arc 共享，v2 的 ACK、discard、fetched 查询与 refresh 的 blocking 调用均持有同一租约，直到实际操作返回；避免 WS 任务取消后新流提前进入旧 SDK 操作仍在运行的窗口。
 - 回归同时验证实际 Tokio awaiter 取消时 keepalive 尚未释放，blocking 操作结束才释放；业务订阅在最后一份 guard 释放前拒绝普通/v2 新订阅。最终带 SDK 完整主机回归 **152 通过、0 失败、7 ignored**；DLL 构建通过。日志 `v2-loss-cancel-host-tests.log`、`v2-loss-host-build.log`。
@@ -538,7 +538,7 @@ SDK 构建：Desk 目录 `python -I scripts/build_engine.py`。主机带 SDK 测
 
 ## 共享 SID 文件/视频真实并发与分片粒度（2026-11-29）
 
-新增 `shared_io_probe.mjs`，由 `YOODESK_MEDIA_SMOKE_FILES=1` 选择 TURN smoke。启动器新增 `--relay-bytes-per-second`，仅修改本轮隔离 Gateway 的签名双向预算，不修改已安装服务。所有文件均在当前 runtime/shared-io 内生成和清理；通过生产页面 request 包装保留 CSRF/access-instance/资源绑定及同一载体，不直接绕过 Connector。
+新增 `shared_io_probe.mjs`，由 `DESK_ACCEPTANCE_MEDIA_SMOKE_FILES=1` 选择 TURN smoke。启动器新增 `--relay-bytes-per-second`，仅修改本轮隔离 Gateway 的签名双向预算，不修改已安装服务。所有文件均在当前 runtime/shared-io 内生成和清理；通过生产页面 request 包装保留 CSRF/access-instance/资源绑定及同一载体，不直接绕过 Connector。
 
 计量只累计本次新建文件下载和窗口内新生成的媒体原始 Backend WS 字节，排除 40 字节分片元数据与窗口之前的媒体；媒体创建时间额外留 500 ms 边界。分片可能小于时间戳头，故在最多 64 条、每条 46 字节前缀中处理极小/乱序头片。观测包络使用签名速率×窗口时长、原 200 ms 突发及 150 ms 观测容差，另加 4096 字节容差；缺失头片保守少计。这是当前同机 TURN 工况的正向证据，不是所有计费路径或所有网络条件的完整证明。
 
@@ -561,7 +561,7 @@ SDK 构建：Desk 目录 `python -I scripts/build_engine.py`。主机带 SDK 测
 
 ## 已复现并修复：刷新后真实迟到 ACK 触发回退（2026-11-29）
 
-`late_ack_probe.mjs` 持有当前 epoch 中真实 VideoDecoder 产生的 ACK，暂停该 epoch 后续 ACK，发送一次 refresh；新 epoch 已有真实解码输出后，才从原已鉴权 WS 释放那条旧 ACK。它不伪造 PTS、不改视频字节，ACK 文本只在浏览器内存暂存，不写报告。由 `YOODESK_MEDIA_SMOKE_LATE_ACK=1` 启用，并与丢包/文件 probe 分开运行。
+`late_ack_probe.mjs` 持有当前 epoch 中真实 VideoDecoder 产生的 ACK，暂停该 epoch 后续 ACK，发送一次 refresh；新 epoch 已有真实解码输出后，才从原已鉴权 WS 释放那条旧 ACK。它不伪造 PTS、不改视频字节，ACK 文本只在浏览器内存暂存，不写报告。由 `DESK_ACCEPTANCE_MEDIA_SMOKE_LATE_ACK=1` 启用，并与丢包/文件 probe 分开运行。
 
 - 修复前受控 STUN 运行 runtime-20261129T001930528379Z 稳定触发回退：epoch 4→5 后释放一条真实 ACK，media=false、fallbacks=1；Host summary 的 lastRejection=ack-ledger。业务会话仍保留。这证明了一种具体的刷新竞态，不是将此前无诊断的失败泛化归因。
 - 主机在成功 SDK refresh 清除旧额度后，同步把原 pending PTS 移入最多 64 项的主机退役记录；新关键帧扫描 SDK 已失效映射时也保存此证明。只有本流确实登记过、因 SDK 失去额度而退役的 PTS，才能一次性作为迟到 ACK 消耗。
@@ -575,7 +575,7 @@ SDK 构建：Desk 目录 `python -I scripts/build_engine.py`。主机带 SDK 测
 
 ## 真实权限撤销与重新授权（2026-11-29）
 
-新增隔离验收 `revocation_probe.mjs`，通过 `YOODESK_MEDIA_SMOKE_REVOKE=1` 和 `YOODESK_MEDIA_REVOKE_KIND=protocol|remote` 选择。实际 TURN relay/relay、双向 1 MiB/s 下，在 16 MiB 上传仍 pending 且 SDK 暂存已写入 262144 字节时关闭 Desk 协议或远程访问。要求旧视频 WS 和两条视频通道关闭、流清空、解码停止、上传拒绝、文件请求拒绝且不超时、SDK 暂存于夹具关闭前清空；恢复设置后旧授权和旧邀请仍无效，新上下文必须独立重新授权。
+新增隔离验收 `revocation_probe.mjs`，通过 `DESK_ACCEPTANCE_MEDIA_SMOKE_REVOKE=1` 和 `DESK_ACCEPTANCE_MEDIA_REVOKE_KIND=protocol|remote` 选择。实际 TURN relay/relay、双向 1 MiB/s 下，在 16 MiB 上传仍 pending 且 SDK 暂存已写入 262144 字节时关闭 Desk 协议或远程访问。要求旧视频 WS 和两条视频通道关闭、流清空、解码停止、上传拒绝、文件请求拒绝且不超时、SDK 暂存于夹具关闭前清空；恢复设置后旧授权和旧邀请仍无效，新上下文必须独立重新授权。
 
 - `runtime-20261129T003723738826Z`（protocol）和 `runtime-20261129T003848171229Z`（remote）通过上述检查：上传 409，后续文件请求 403，旧授权和旧邀请 401，新邀请登录及 capabilities 200。两轮尚未包含恢复后实际新视频解码检查。
 - `runtime-20261129T004531131913Z`（remote）另验证新邀请在独立浏览器上下文恢复真实视频解码：decoded=2、decodeErrors=0、chunkErrors=0。原上下文仍 401，旧视频保持关闭。撤销前后旧解码计数均为 25，SDK 暂存清空。
@@ -587,7 +587,7 @@ SDK 构建：Desk 目录 `python -I scripts/build_engine.py`。主机带 SDK 测
 
 ### 单浏览器退出登录
 
-`runtime-20261129T005059021623Z` 使用 `YOODESK_MEDIA_REVOKE_KIND=logout`，经生产 request 包装调用退出接口，保留 CSRF/access-instance 校验而不执行 UI 主动断开，因而能观察服务端撤销效果。实际 TURN、1 MiB/s，16 MiB 上传已暂存 262144 字节且仍 pending：退出后 WS/两条视频通道关闭、flows=0，旧解码计数保持 24，上传拒绝（本轮 502，表示在途请求被中断，不代表理想的业务错误展示），后续文件请求 401 且不超时，SDK 暂存清空。旧授权退出后及新上下文登录后都为 401；旧视频保持关闭。
+`runtime-20261129T005059021623Z` 使用 `DESK_ACCEPTANCE_MEDIA_REVOKE_KIND=logout`，经生产 request 包装调用退出接口，保留 CSRF/access-instance 校验而不执行 UI 主动断开，因而能观察服务端撤销效果。实际 TURN、1 MiB/s，16 MiB 上传已暂存 262144 字节且仍 pending：退出后 WS/两条视频通道关闭、flows=0，旧解码计数保持 24，上传拒绝（本轮 502，表示在途请求被中断，不代表理想的业务错误展示），后续文件请求 401 且不超时，SDK 暂存清空。旧授权退出后及新上下文登录后都为 401；旧视频保持关闭。
 
 退出只撤销该访问会话：退出前签发但未使用的独立邀请仍可登录（200），新邀请及 capabilities 200，另一新上下文实际视频 decoded=4、无解码/分片错误。runner 退出码 0，共享 IO helper 两项回归通过。本轮只扩展验收工具；尚未证明另一个已登录会话在退出期间持续可用，也未覆盖密码变更、租约过期或完整跨会话攻击矩阵。前节“登出待验证”由本项基础真实证据补充，不等于整个登出隔离矩阵完成。
 
@@ -601,13 +601,13 @@ SDK 构建：Desk 目录 `python -I scripts/build_engine.py`。主机带 SDK 测
 
 ### 密码变更及恢复后防复活
 
-`runtime-20261129T005459306790Z`（`YOODESK_MEDIA_REVOKE_KIND=password`）通过：仅在本轮隔离 runtime 读取其生成的长期密码，以新随机密码调用管理接口，finally 经同一接口恢复原值；密码不写报告。实际 TURN、双向 1 MiB/s，16 MiB 上传 pending 且已暂存 262144 字节时改密。旧 WS/两条视频通道关闭、flows=0，旧解码计数停在 23，上传 409、后续文件请求 401 且不超时、暂存清空。
+`runtime-20261129T005459306790Z`（`DESK_ACCEPTANCE_MEDIA_REVOKE_KIND=password`）通过：仅在本轮隔离 runtime 读取其生成的长期密码，以新随机密码调用管理接口，finally 经同一接口恢复原值；密码不写报告。实际 TURN、双向 1 MiB/s，16 MiB 上传 pending 且已暂存 262144 字节时改密。旧 WS/两条视频通道关闭、flows=0，旧解码计数停在 23，上传 409、后续文件请求 401 且不超时、暂存清空。
 
 新密码生效期间旧密码登录 401、新密码登录 200。恢复原密码后原访问授权和原未使用邀请仍 401；新邀请登录及 capabilities 200，新独立上下文实际解码 1 帧、无解码/分片错误。新登录后原授权仍 401，旧视频保持关闭。runner 退出码 0，工具语法检查和共享 IO helper 两项回归通过。此项补足基础改密撤权/恢复防复活证据，不代表租约过期、完整跨会话攻击或所有长期密码登录场景已完成；仅修改验收工具，未触及已安装服务或部署。
 
 ### 邀请所绑定的访问租约自然到期
 
-`runtime-20261129T005707633725Z`（`YOODESK_MEDIA_REVOKE_KIND=expiry`）通过。初始邀请有效 20 秒，沿用真实登录、V2 解码、三次 refresh；以 64 MiB 上传保证自然到期前仍有在途任务。实际 TURN relay/relay、双向 1 MiB/s，已暂存 262144 字节且上传 pending 时，租约尚余 16863 ms。客户端不主动关闭连接，不改系统时钟，不调用撤销接口，保留正常产品续期行为；邀请绑定的 absolute deadline 不能被续期延长。
+`runtime-20261129T005707633725Z`（`DESK_ACCEPTANCE_MEDIA_REVOKE_KIND=expiry`）通过。初始邀请有效 20 秒，沿用真实登录、V2 解码、三次 refresh；以 64 MiB 上传保证自然到期前仍有在途任务。实际 TURN relay/relay、双向 1 MiB/s，已暂存 262144 字节且上传 pending 时，租约尚余 16863 ms。客户端不主动关闭连接，不改系统时钟，不调用撤销接口，保留正常产品续期行为；邀请绑定的 absolute deadline 不能被续期延长。
 
 浏览器在邀请期限后观测到 WS/两条视频通道关闭、flows=0，本轮观测偏移 +59 ms（同机轮询记录，不是服务端精确撤权延迟或统计指标）。旧视频在等待到期期间从 21 解码至 305 后停止，上传拒绝 409、后续文件 403 且不超时、SDK 暂存清空；旧授权及新登录后的原授权均 403。另一张独立有效邀请仍可登录 200，新邀请和 capabilities 200，新视频解码 2 帧、无错误，旧视频保持关闭。runner 退出码 0，两脚本语法检查和共享 IO helper 两项回归通过。
 
@@ -615,7 +615,7 @@ SDK 构建：Desk 目录 `python -I scripts/build_engine.py`。主机带 SDK 测
 
 ### 新复现：慢观众拖低快观众吞吐
 
-新增 `multi_viewer_probe.mjs`、`YOODESK_MEDIA_SMOKE_MULTI=1`，独立第二浏览器延迟真实解码 ACK 1000 ms 后原样释放，定时队列上限 64。不改媒体字节或伪造 ACK，不依赖被遮挡桌面的像素所有权，也不声称可见画质或正常144 FPS。
+新增 `multi_viewer_probe.mjs`、`DESK_ACCEPTANCE_MEDIA_SMOKE_MULTI=1`，独立第二浏览器延迟真实解码 ACK 1000 ms 后原样释放，定时队列上限 64。不改媒体字节或伪造 ACK，不依赖被遮挡桌面的像素所有权，也不声称可见画质或正常144 FPS。
 
 首轮 `runtime-20261129T010008613861Z` 在实际 STUN、默认编码器、请求30 FPS 下失败：双正常6秒两观众均约16.767解码 FPS；慢 ACK 12秒两边均降至11.484 FPS，快观众比值0.68494，低于85%诊断门槛。延迟真实 ACK 138次、已释放128次、pending10；两边无解码/分片错误或可靠回退。保留失败结果，不能把退出授权隔离通过等同于 QoS 隔离完成。
 
@@ -662,7 +662,7 @@ SDK metrics 另直接观测共享目标从30 FPS降到15、10 FPS，恢复至30�
 
 ### 延长共享码率恢复观察
 
-恢复窗口现可由 `YOODESK_MEDIA_MULTI_RECOVERY_MS` 设为12000..120000 ms（默认12000），阶段记录UTC起止时间。新增 `summarize_shared_recovery.py` 用真实阶段边界对齐 SDK metrics，每阶段及恢复末2秒均要求两个原生连接的样本；输出去身份化的目标时间线、首次达到基线时间、末段是否仍达到基线，并附原始报告/日志及工具SHA256。两项汇总回归验证阶段外旧样本不能混入、曾达到后又降低不能冒充末段恢复，以及缺少第二观众末段样本时拒绝；两项 ACK FIFO hook 回归也通过。
+恢复窗口现可由 `DESK_ACCEPTANCE_MEDIA_MULTI_RECOVERY_MS` 设为12000..120000 ms（默认12000），阶段记录UTC起止时间。新增 `summarize_shared_recovery.py` 用真实阶段边界对齐 SDK metrics，每阶段及恢复末2秒均要求两个原生连接的样本；输出去身份化的目标时间线、首次达到基线时间、末段是否仍达到基线，并附原始报告/日志及工具SHA256。两项汇总回归验证阶段外旧样本不能混入、曾达到后又降低不能冒充末段恢复，以及缺少第二观众末段样本时拒绝；两项 ACK FIFO hook 回归也通过。
 
 - 60秒恢复 `runtime-20261129T012948153379Z`：整体基础检查通过。基线目标4734 kbps，恢复末段最低4003 kbps，尚未达到基线；明确保留这个未完整恢复结果。
 - 90秒恢复 `runtime-20261129T013211271936Z`：实际 TURN relay/relay、双向1 MiB/s、默认编码器、请求30 FPS、共享视频。两观众正常均16.800解码 FPS，慢 ACK阶段均9.400 FPS，恢复90秒均16.954 FPS，后半段均16.988 FPS（基线1.01123倍）。214次业务GET全部200且会话一致，观测最大33.4 ms；视频全程无解码/分片错误或回退。慢观众退出后剩余观众继续解码至1849；后续非法回执可靠回退仍保留业务。runner退出码0。
@@ -792,7 +792,7 @@ FPS runner现在记录实际GET到的 `/yoodesk/transport/viewer.js` 字节数�
 
 `runtime-20261129T023239552068Z` 使用候选Gateway、当前DLL、默认编码器、V2、实际STUN prflx/host。配置10%随机UDP丢包、seed7823，观测10001.4 ms，实际丢弃268个数据报、queueDropped=0。loss前解码36，仍在loss期间已达193，结束后193；epoch均5，steadyRecoveryReady=true，gap/fallback/解码/分片错误均0，业务保持。Host required=195、disposable=0、decodedAcks=193、discardedMessages=0、lastRejection=null。没有选择性丢弃证据，不能借此声称可丢弃帧或新超时改善已实测。随后未知回执仍被拒绝、可靠视频回退保留业务，查询200。进程退出码0。
 
-同一个runner复用既有 `YOODESK_MEDIA_INVALID_BIND=nonce|peer|flow|replay` 选择，独立运行，保持合法绑定线格式，仅破坏指定绑定值或重放原已消费绑定；不把nonce/peer/flow内容写报告。验证媒体退回可靠视频、继续实际解码、业务会话不变，当前路径仍STUN、UDP代理的浏览器/Native端点组合一致。该观测不是完整载体身份或跨会话攻击证明。
+同一个runner复用既有 `DESK_ACCEPTANCE_MEDIA_INVALID_BIND=nonce|peer|flow|replay` 选择，独立运行，保持合法绑定线格式，仅破坏指定绑定值或重放原已消费绑定；不把nonce/peer/flow内容写报告。验证媒体退回可靠视频、继续实际解码、业务会话不变，当前路径仍STUN、UDP代理的浏览器/Native端点组合一致。该观测不是完整载体身份或跨会话攻击证明。
 
 | 模式 | Runtime | 可靠回退后解码计数 |
 | --- | --- | --- |
@@ -1135,7 +1135,7 @@ runtime-20261129T083000196125Z 使用 resume、相同预算及 30 FPS 请求，U
 
 runtime-20261129T083115994775Z 的 resume 随机丢包整轮通过，runner exit 0。默认编码器、seed=7823，实际观察约 10498.8ms，丢弃 212 个数据报；解码 30→195→242，66 次业务查询成功，最大 519.1ms。保持 STUN 和原媒体、原业务，回退 0 次，解码和分片错误 0。日志 artifacts/aom-keyframe-after-loss10.log。
 
-为继续稳定性验收，Gateway 验收夹具新增 YOODESK_MEDIA_SMOKE_LOSS_DURATION_MS（10000–600000ms，仅 resume 随机丢包模式可扩展），报告记录请求时长和采样间隔，约 120 次丢包阶段观察加 12 次恢复观察，保留原 160 项记录上限。启动器按增加的时长扩展超时，产品逻辑、协议和 DLL 未变。JS/Python 语法及四项启动参数拒绝检查通过（过短、过长、非整数、错误模式），均在创建环境前 exit 2。
+为继续稳定性验收，Gateway 验收夹具新增 DESK_ACCEPTANCE_MEDIA_SMOKE_LOSS_DURATION_MS（10000–600000ms，仅 resume 随机丢包模式可扩展），报告记录请求时长和采样间隔，约 120 次丢包阶段观察加 12 次恢复观察，保留原 160 项记录上限。启动器按增加的时长扩展超时，产品逻辑、协议和 DLL 未变。JS/Python 语法及四项启动参数拒绝检查通过（过短、过长、非整数、错误模式），均在创建环境前 exit 2。
 
 首次两分钟轮 runtime-20261129T083257780734Z 在 Gateway 初次启动遇到 turn-retirement 文件 Access is denied，未进入授权或视频测试；保留 artifacts/aom-keyframe-after-loss10-120s.log。未删除状态或改动权限，重新创建独立 runtime-20261129T083342757469Z 后整轮通过，runner exit 0，日志 artifacts/aom-keyframe-after-loss10-120s-retry.log。
 
@@ -1165,7 +1165,7 @@ runtime-20261129T084038405896Z 请求十分钟10%丢包，约五分钟时失败�
 
 ### 文件传输中 AV1 失败并缩减到 H.264：通过
 
-新增 YOODESK_MEDIA_SMOKE_CODEC_FAILURE=files，配合 TURN 和 FILES=1。先真实 AV1 解码，再在两个文件任务都进行中、下载已有进展后启用既有异步故障注入；要求默认/软件两次错误、一次缩减并恢复 H.264。恢复时两任务仍必须进行中，不允许靠文件早已完成来满足并发检查。
+新增 DESK_ACCEPTANCE_MEDIA_SMOKE_CODEC_FAILURE=files，配合 TURN 和 FILES=1。先真实 AV1 解码，再在两个文件任务都进行中、下载已有进展后启用既有异步故障注入；要求默认/软件两次错误、一次缩减并恢复 H.264。恢复时两任务仍必须进行中，不允许靠文件早已完成来满足并发检查。
 
 runtime-20261129T084726960826Z 整轮通过、runner exit0：AV1→avc1.4D4032，恢复约1287ms，下载进度73703→1188826字节，两任务均pending且原业务保留。两个8MiB文件校验正确，76次查询成功、最大33.7ms；稳态视频+下载观测9688234字节，不超过原预算上界10163645，未放宽预算。后续刷新及可靠回退保持H264，错误计数仍为注入的2、分片错误0、同业务。日志 artifacts/codec-failure-during-files.log。未注入任意驱动故障，也未证明所有故障组合。
 
@@ -1175,7 +1175,7 @@ runtime-20261129T084848929124Z 使用780秒邀请重跑十分钟丢包，现已�
 
 资源采样43次，预热后40次、进程数21/22/24/25（含启动/转换期间子进程变化）；预热后私有内存988262400–1046167552字节，最后比首个预热样本少37564416字节，句柄变化-765、线程变化-78。最终runner已退出、观察过的子进程残留0，清理检查通过。此证据覆盖整个隔离夹具退出，不证明每个业务退出后的内存/线程回收或任意长时间无泄漏。日志 artifacts/aom-keyframe-after-loss10-600s-grant.log，资源 observations 为 artifacts/aom-keyframe-loss10-600s-grant-resources.jsonl，汇总 artifacts/aom-keyframe-loss10-600s-grant-resources-summary.json。
 
-另已接入可选容量检查 YOODESK_MEDIA_SMOKE_CAPACITY=1，要求MULTI=1及--desk-max-sessions 2，第三个只读业务应429/capacity_exceeded，原两位观众必须保留；退出/重入检查仍执行。可选REENTRY_CYCLES=1–5每次新邀请/新业务/真实出画，原观众每轮继续解码；超过1次仅允许max_sessions=2，避免提高上限掩盖槽位未释放。四项次数参数拒绝检查（0、6、非整数、错误模式）通过。
+另已接入可选容量检查 DESK_ACCEPTANCE_MEDIA_SMOKE_CAPACITY=1，要求MULTI=1及--desk-max-sessions 2，第三个只读业务应429/capacity_exceeded，原两位观众必须保留；退出/重入检查仍执行。可选REENTRY_CYCLES=1–5每次新邀请/新业务/真实出画，原观众每轮继续解码；超过1次仅允许max_sessions=2，避免提高上限掩盖槽位未释放。四项次数参数拒绝检查（0、6、非整数、错误模式）通过。
 
 容量首轮runtime-20261129T085956210970Z在shared-video-adaptation阶段失败，通用未分类错误，未得到capacity结果，原观众AV1仍出画且无解码/分片错误；不记为通过，日志 artifacts/aom-keyframe-capacity-reentry5.log。增加阶段及HTTP状态/JSON格式的有界诊断后，runtime-20261129T090209894586Z在更早的首次refresh失败：首次出画epoch1、decoded1后，等待显式刷新时epoch3、decoded2，期望epoch2。日志 artifacts/aom-keyframe-capacity-reentry5-diagnostic.log保留。
 
@@ -1250,7 +1250,7 @@ runtime-20261129T094035907173Z已在正式AV1偏好页面完成resume UDP黑洞+
 
 runtime-20261129T094850475371Z使用DDF DLL及H264偏好对照、144FPS、原seed17的0%/5%各50个F4样本，整轮通过，解码144.083 FPS。5%到应用P95 220/max426ms，到解码标记P95 633.7/max1282.5ms。最慢样本中：到应用426、应用到封装193、封装到首片659、分片跨度1.3、依赖等待0、交付到绘制4.1ms。此样本的主要等待在首片之前，不支持直接缩短接收器期限来解决。日志stability-h264-fragment-timing.log。
 
-runtime-20261129T095126269516Z开启既有YOODESK_SCTP_RECOVERY_DIAGNOSTICS，整轮通过，解码144.249 FPS；5%到解码标记P95 550.8/max983.3ms。global-connector.log中436条fast、37条timeout有界记录；最慢样本时窗内4次timeout、RTO最高400ms、pendingChunks最高175、oldestMs最高611。另两个慢样本窗口pending最高267/248、oldest789/576ms。它们支持积压叠加重传的方向，不是完整因果证明。日志stability-h264-sctp-timing.log。
+runtime-20261129T095126269516Z开启既有SCTP_RECOVERY_DIAGNOSTICS，整轮通过，解码144.249 FPS；5%到解码标记P95 550.8/max983.3ms。global-connector.log中436条fast、37条timeout有界记录；最慢样本时窗内4次timeout、RTO最高400ms、pendingChunks最高175、oldestMs最高611。另两个慢样本窗口pending最高267/248、oldest789/576ms。它们支持积压叠加重传的方向，不是完整因果证明。日志stability-h264-sctp-timing.log。
 
 ### 公共字节流发送合并候选
 
@@ -1944,7 +1944,7 @@ carrierProgress捕获关闭：sentEnd286715、acknowledged283915，即2800字节
 
 Connector resume_stream新增既有YOODESK_MEDIA_V2_DIAGNOSTICS开关下的可选数值观测，每秒记录已读数据/已写ACK偏移、记录数和写等待；默认不输出，不保存载荷或身份，不改产品流控/协议/重传期限。新计数回归及传输库96项通过；all-targets严格Clippy通过。完整Connector测试在凭据套件19 pass/4 fail，Windows安全存储error8，与既有容量问题表现一致但本轮未重现底层容量因果；该源码未改。不能称全套通过，未删除系统凭据。日志native-ack-counters-{all-tests,lib-tests,build,clippy}.log。
 
-独立新Native候选connector-ack-counters-20261129.exe SHA256 a1d3cfb1e5178e3c0bc3a9334025e8dbd09fdefdf97f862abd4f7e952fe09fc3，源码快照native-ack-counters-snapshot/；旧a59e…候选保留。启用既有隔离文件凭据存储和既有YOODESK_SCTP_RECOVERY_DIAGNOSTICS，未修改SCTP算法。
+独立新Native候选connector-ack-counters-20261129.exe SHA256 a1d3cfb1e5178e3c0bc3a9334025e8dbd09fdefdf97f862abd4f7e952fe09fc3，源码快照native-ack-counters-snapshot/；旧a59e…候选保留。启用既有隔离文件凭据存储和既有SCTP_RECOVERY_DIAGNOSTICS，未修改SCTP算法。
 
 session89808 exit0，runtime-20261129T200526574262Z / native-browser-ack-loss10-120s.log：新Native配a999…DLL/eeff…Gateway/afb00…app，请求144，实际120192.7ms/10%/seed7823，831真实UDP丢弃、126控制全成功/max3151.9ms，撤损新增6帧272.8ms，原业务/解码错误0保持；约38494ms观测ack-stalled退WSS，最终decoded2831。后台scope不证明物理144FPS或持续UDP稳定。
 
@@ -1968,7 +1968,7 @@ session89808 exit0，runtime-20261129T200526574262Z / native-browser-ack-loss10-
 
 首次session21092 exit101：将控制查询都假设成功而断言失败，日志synthetic-av1-reference-default-tests.log保留。改为逐项记录状态及失败空值后session65078 exit0，报告synthetic-av1-reference-default.json、日志*-status-tests.log。40帧刷新查询AOMD_GET_LAST_REF_UPDATES均OK，首帧mask255，后续循环1/2/4/8/16/32；AOMD_GET_LAST_REF_USED均AOM_CODEC_ERROR，usedMask=null，不能据此推导具体前驱。完整流40帧均出图；跳帧前两个解码器亮度一致，跳第8帧后余31次未产出图像。该报告初版未单独记decode status，不追认全部错误类型。
 
-补充对照session10066 exit0，synthetic-av1-reference-idr.json / *-idr-tests.log：第24帧调用现有request_idr，实际关键帧索引0/24。第9～23帧共15次AOM_CODEC_CORRUPT_FRAME且无图；24～39共16帧均出图，亮度与完整流解码一致，关键帧refreshMask255。该测试后续版本逐帧保留解码状态；显式环境YOODESK_AV1_REFERENCE_REPORT指定新报告路径，YOODESK_AV1_REFERENCE_REQUEST_IDR控制本ignored诊断的恢复对照。
+补充对照session10066 exit0，synthetic-av1-reference-idr.json / *-idr-tests.log：第24帧调用现有request_idr，实际关键帧索引0/24。第9～23帧共15次AOM_CODEC_CORRUPT_FRAME且无图；24～39共16帧均出图，亮度与完整流解码一致，关键帧refreshMask255。该测试后续版本逐帧保留解码状态；显式环境DESK_TEST_AV1_REFERENCE_REPORT指定新报告路径，DESK_TEST_AV1_REFERENCE_REQUEST_IDR控制本ignored诊断的恢复对照。
 
 证据支持第8帧不能随意丢弃、现有关键帧请求能修复本合成依赖损坏，不证明每一帧都不可丢、等画质/浏览器/实际桌面、可丢弃帧或LTR能力。下一步P4需要实际参考配置/真实安全元数据适配及编码解码丢帧验证，不能仅把当前必需消息改成disposable来降低SCTP积压。源码和报告摘要快照av1-reference-diagnostic-snapshot/；只有ignored测试变化，未重新构建/替换a999生产DLL，后续构建仍须遵守静态库新鲜度检查。
 
@@ -1990,7 +1990,7 @@ session89808 exit0，runtime-20261129T200526574262Z / native-browser-ack-loss10-
 
 ### P4六百帧/198次省略与真实Edge像素对照通过，必需帧负向像素检查拒绝
 
-扩展ignored参考诊断：YOODESK_AV1_REFERENCE_LONG_SEQUENCE=1生成600帧（未按真实时间播放，PTS每帧10ms，不是十分钟长测或144FPS），首8帧后每第三帧请求零参考更新并省略，实际省略198帧；关键帧索引0/24/144/264/384/504。可选YOODESK_AV1_REFERENCE_FIXTURE_DIR指定不存在的新目录导出纯合成AV1 packet及manifest，拒绝覆盖。生产默认调用/调度未改。
+扩展ignored参考诊断：DESK_TEST_AV1_REFERENCE_LONG_SEQUENCE=1生成600帧（未按真实时间播放，PTS每帧10ms，不是十分钟长测或144FPS），首8帧后每第三帧请求零参考更新并省略，实际省略198帧；关键帧索引0/24/144/264/384/504。可选DESK_TEST_AV1_REFERENCE_FIXTURE_DIR指定不存在的新目录导出纯合成AV1 packet及manifest，拒绝覆盖。生产默认调用/调度未改。
 
 session13206 exit0，synthetic-av1-reference-600.json / *-600-tests.log：198个省略帧refreshMask均0，所有保留帧与完整解码逐字节Y/U/V一致。合成packet在synthetic-av1-reference-600-fixture/，没有实际桌面图像。此次只扩展ignored测试，非test代码未变，未重复宣称执行上轮65项常规回归。
 
@@ -2058,7 +2058,7 @@ video_bridge在信用批次准入成功后，从同一共享消息旁路取源�
 
 ### SDK poll v3可选C出口完成：原子帧/依赖读取，旧接口兼容，独立DLL基础验收通过
 
-先定义desk-engine/docs/poll-v3.md与include/yoodesk_engine_v3.h，再新增yd_engine_poll_v3/FrameV3。新结构仅size_t/int32/u32/int64，64位size40、PTS偏移16/flags24/parent32；旧Frame保持24字节、旧poll/poll_v2参数及格式不变。reference_flags=0为unknown可靠，KNOWN=1、DISPOSABLE=2必须与KNOWN及非key组合；reserved始终0，未知或known key的前驱-1，known delta为本连接更早PTS。无Rust对象/Option/分配器跨C边界。新API本身不启用参考编码模式。
+先定义desk-engine/docs/poll-v3.md与include/desk_engine_v3.h，再新增yd_engine_poll_v3/FrameV3。新结构仅size_t/int32/u32/int64，64位size40、PTS偏移16/flags24/parent32；旧Frame保持24字节、旧poll/poll_v2参数及格式不变。reference_flags=0为unknown可靠，KNOWN=1、DISPOSABLE=2必须与KNOWN及非key组合；reserved始终0，未知或known key的前驱-1，known delta为本连接更早PTS。无Rust对象/Option/分配器跨C边界。新API本身不启用参考编码模式。
 
 video_bridge共用同一队列锁取帧，成功才一起写payload和结构、消费队列并记fetched；空/关闭/参数错/容量不足输出不变且不消费。内部异常引用导出unknown。SDK回归session54028 exit0，poll-v3-sdk-tests.log：81 pass/4 ignored，含旧结构布局、C布局偏移、合法/非法flag和sentinel，以及真实导出函数的短缓冲/空指针/unknown到known帧转换/空/关闭状态下输出不变。C和C++头文件分别clang-cl /W4 /WX编译通过（poll-v3-header-{c,cpp}.log及smoke.c），是Windows64目标检查，不冒充所有平台ABI验收。
 

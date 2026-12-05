@@ -41,13 +41,13 @@ final class Witness: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let frame = NSRect(x: 0, y: 0, width: 520, height: 160)
         let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable],
                               backing: .buffered, defer: false)
-        window.title = "YooDesk Input Test"
+        window.title = "Desk Input Test"
         window.level = .floating
         let input = NSTextField(frame: NSRect(x: 30, y: 66, width: 460, height: 28))
-        input.placeholderString = "YooDesk automated keyboard witness"
+        input.placeholderString = "Automated keyboard witness"
         input.delegate = self
         window.contentView?.addSubview(input)
-        let button = NSButton(title: "YooDesk mouse witness", target: self,
+        let button = NSButton(title: "Mouse witness", target: self,
                               action: #selector(acknowledgeMouse))
         button.frame = NSRect(x: 30, y: 104, width: 230, height: 28)
         window.contentView?.addSubview(button)

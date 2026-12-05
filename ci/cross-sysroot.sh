@@ -185,8 +185,7 @@ loongarch64)
     # the same pinned snapshot packages (see the comment below) and verified
     # to contain the full pkg-config set; fetching it avoids 400+ archive
     # requests that snapshot.debian.org rate-limits.
-    sysroot_url='https://github.com/YooDesk/desk/releases/download/sysroot-mips64el-loongnix-d10/sysroot-loong64-sid.tar.xz'
-    sysroot_sha='33a1b719f918395c6b954f1297bf9d61a69b292470882d7fd648207457b2c771'
+    read -r sysroot_url sysroot_sha < <(awk '$1 == "sysroot-loong64-sid.tar.xz" {print $2, $3}' "$(dirname "$0")/cross-downloads.lock")
     if curl -fL --retry 3 --connect-timeout 30 "$sysroot_url" -o /tmp/loong64-sysroot.tar.xz; then
         if echo "$sysroot_sha  /tmp/loong64-sysroot.tar.xz" | sha256sum -c -; then
             tar -xJf /tmp/loong64-sysroot.tar.xz -C "$root"
@@ -261,8 +260,7 @@ mips64el)
     rm -f "$root/.done"
     mkdir -p "$root"
     # Fast path: pre-built from the same pinned Loongnix packages.
-    mips_url='https://github.com/YooDesk/desk/releases/download/sysroot-mips64el-loongnix-d10/sysroot-mips64el-loongnix.tar.xz'
-    mips_sha='7ddc16199f5a7bc9d9f44409e93accb425b59736626c7a6a6637aae3066f7b77'
+    read -r mips_url mips_sha < <(awk '$1 == "sysroot-mips64el-loongnix.tar.xz" {print $2, $3}' "$(dirname "$0")/cross-downloads.lock")
     if curl -fL --retry 3 --connect-timeout 30 "$mips_url" -o /tmp/mips-sysroot.tar.xz; then
         if echo "$mips_sha  /tmp/mips-sysroot.tar.xz" | sha256sum -c -; then
             tar -xJf /tmp/mips-sysroot.tar.xz -C "$root"
@@ -282,7 +280,7 @@ mips64el)
     # ftp.loongnix.cn is unreachable from GitHub Actions, so the pinned
     # packages are mirrored on the desk repository's sysroot release. The
     # original archive stays as a fallback (it serves the same bytes).
-    base='https://github.com/YooDesk/desk/releases/download/sysroot-mips64el-loongnix-d10'
+    read -r base mirror_checksum < <(awk '$1 == "mips-package-mirror" {print $2, $3}' "$(dirname "$0")/cross-downloads.lock")
     fallback='https://ftp.loongnix.cn/os/loongnix/20/mips64el/pool/main'
     # Checksummed direct downloads from the frozen Loongnix pool (see
     # ci/cross-toolchains.md for how the list was produced and validated).

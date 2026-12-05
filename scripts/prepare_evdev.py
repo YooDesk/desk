@@ -49,8 +49,8 @@ def prepare():
                                             .open(event_file);'''
                 if old not in text:
                     raise RuntimeError("pinned evdev event-open source changed")
-                text = text.replace(old, 'return yoodesk_event_open::open_created_event(std::path::Path::new(&event_file), O_NONBLOCK);', 1)
-                text += '\n#[path = "uinput_event_open.rs"]\nmod yoodesk_event_open;\n'
+                text = text.replace(old, 'return uinput_event_open::open_created_event(std::path::Path::new(&event_file), O_NONBLOCK);', 1)
+                text += '\n#[path = "uinput_event_open.rs"]\nmod uinput_event_open;\n'
                 data = text.encode()
             write(destination / member.name, data)
     write(destination / "src/uinput_event_open.rs", (ROOT / "engine-patches/uinput-event-open.rs").read_bytes())

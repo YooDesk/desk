@@ -21,7 +21,7 @@ static AVFrame *first_frame() {
   return f;
 }
 int main() {
-  YooDeskNvencInputPool pool;
+  DeskNvencInputPool pool;
   assert(pool.init(first_frame(), allocate));
   AVFrame *slots[3] = {}, *inflight[3] = {};
   for (int i = 0; i < 3; ++i) {

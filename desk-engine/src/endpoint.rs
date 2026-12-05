@@ -429,7 +429,7 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, Fault> {
 }
 
 fn default_root() -> Result<PathBuf, Fault> {
-    let p = match std::env::var_os("YOODESK_DESK_FILE_ROOT") {
+    let p = match std::env::var_os(format!("{}_DESK_FILE_ROOT", env!("PRODUCT_ID").replace('-', "_"))) {
         Some(p) => PathBuf::from(p),
         None => PathBuf::from(
             std::env::var_os("USERPROFILE")
@@ -485,13 +485,14 @@ fn selected_root(v: &Value) -> Result<PathBuf, Fault> {
         _ => Err(fault(400, "invalid file root")),
     }
 }
-const TRANSFER_DIRECTORY_PREFIX: &str = ".yoodesk-transfer-";
+const RESERVED_TRANSFER_PREFIX: &str = ".desk-transfer-";
+pub(crate) const TRANSFER_DIRECTORY_PREFIX: &str = concat!(".desk-transfer-", env!("PRODUCT_ID"), "-");
 
 // Reserve every ASCII case variant so case-insensitive filesystems cannot alias staging data.
 fn is_transfer_directory(name: &str) -> bool {
     name.as_bytes()
-        .get(..TRANSFER_DIRECTORY_PREFIX.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(TRANSFER_DIRECTORY_PREFIX.as_bytes()))
+        .get(..RESERVED_TRANSFER_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_TRANSFER_PREFIX.as_bytes()))
 }
 
 fn path(v: &Value, allow_root: bool) -> Result<(PathBuf, PathBuf), Fault> {
@@ -1315,10 +1316,10 @@ mod file_root_tests {
     #[test]
     fn windows_short_alias_cannot_reach_staging_directory() {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
-        let root = std::env::temp_dir().join(format!("yoodesk-short-path-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("desk-short-path-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
-        let staging = root.join(".yoodesk-transfer-12345-67890");
+        let staging = root.join(format!("{TRANSFER_DIRECTORY_PREFIX}12345-67890"));
         std::fs::create_dir(&staging).unwrap();
         let input: Vec<u16> = staging.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut short = vec![0u16; 32768];
@@ -1346,9 +1347,9 @@ mod file_root_tests {
             .unwrap()
             .as_nanos();
         let root =
-            std::env::temp_dir().join(format!("yoodesk-list-test-{}-{nonce}", std::process::id()));
+            std::env::temp_dir().join(format!("desk-list-test-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
-        std::fs::create_dir(root.join(".YOODESK-TRANSFER-1-2")).unwrap();
+        std::fs::create_dir(root.join(".DESK-TRANSFER-EXAMPLE-OTHER-1-2")).unwrap();
         std::fs::write(root.join("visible"), b"data").unwrap();
         let (entries, truncated) = list_directory(&root).unwrap();
         assert!(!truncated);
@@ -1373,7 +1374,7 @@ mod file_root_tests {
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "yoodesk-publish-test-{}-{nonce}",
+            "desk-publish-test-{}-{nonce}",
             std::process::id()
         ));
         std::fs::create_dir(&root).unwrap();
@@ -1407,11 +1408,11 @@ mod file_root_tests {
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "yoodesk-staging-test-{}-{nonce}",
+            "desk-staging-test-{}-{nonce}",
             std::process::id()
         ));
         std::fs::create_dir(&root).unwrap();
-        let path = root.join(".yoodesk-transfer-7-42");
+        let path = root.join(format!("{TRANSFER_DIRECTORY_PREFIX}7-42"));
         let staging =
             StagingDirectory::create(7, 42, &path).unwrap_or_else(|err| panic!("{}", err.message));
         std::fs::write(path.join("payload"), b"original").unwrap();
@@ -1422,7 +1423,7 @@ mod file_root_tests {
         drop(staging);
         assert_eq!(std::fs::read(path.join("unrelated")).unwrap(), b"keep");
         assert_eq!(std::fs::read(moved.join("payload")).unwrap(), b"original");
-        let owned = root.join(".yoodesk-transfer-7-43");
+        let owned = root.join(format!("{TRANSFER_DIRECTORY_PREFIX}7-43"));
         let staging =
             StagingDirectory::create(7, 43, &owned).unwrap_or_else(|err| panic!("{}", err.message));
         std::fs::write(owned.join("payload"), b"temporary").unwrap();
@@ -1448,10 +1449,10 @@ mod file_root_tests {
             "/etc",
             "C:\\Windows",
             "CON",
-            ".yoodesk-transfer-1/payload",
-            ".YOODESK-TRANSFER-1/payload.download",
-            "nested/.YooDesk-Transfer-1/payload.download",
-            "nested\\.YooDesk-Transfer-1\\payload.download",
+            ".desk-transfer-example-other-1/payload",
+            ".DESK-TRANSFER-EXAMPLE-OTHER-1/payload.download",
+            "nested/.Desk-Transfer-Example-Other-1/payload.download",
+            "nested\\.Desk-Transfer-Example-Other-1\\payload.download",
         ] {
             let result = path(&json!({"root_id": id, "path": relative}), false);
             assert!(
@@ -1474,7 +1475,7 @@ mod file_root_tests {
         let directory = std::env::temp_dir()
             .canonicalize()
             .expect("temp")
-            .join(format!("yoodesk-manage-{}", std::process::id()));
+            .join(format!("desk-manage-{}", std::process::id()));
         std::fs::create_dir(&directory).expect("isolated test directory");
         let (id, root) = system_roots()
             .unwrap_or_else(|_| panic!("roots unavailable"))
@@ -1538,7 +1539,7 @@ mod file_root_tests {
     fn duplicate_upload_names_keep_extension_and_windows_numbering() {
         let temporary_root = std::env::temp_dir().canonicalize().expect("temporary root");
         let directory = temporary_root.join(format!(
-            "yoodesk-name-{}-{}",
+            "desk-name-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

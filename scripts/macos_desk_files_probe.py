@@ -5,7 +5,9 @@ import concurrent.futures
 import hashlib
 import http.cookiejar
 import json
+import os
 from pathlib import Path
+import re
 import ssl
 import time
 import urllib.error
@@ -17,9 +19,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--large-mib", type=int, default=1)
     parser.add_argument("--small-count", type=int, default=8)
+    parser.add_argument("--fixture-root", type=Path, required=True, help="Existing writable directory on the macOS lab host")
     args = parser.parse_args()
-    root = Path("/Library/Application Support/yoodesk-host")
+    if not args.fixture_root.is_absolute():
+        parser.error("--fixture-root must be absolute")
+    fixture_root = args.fixture_root.resolve(strict=True)
+    if not fixture_root.is_dir() or fixture_root == Path("/"):
+        parser.error("--fixture-root must be an existing directory other than /")
+    brand_file = Path(os.environ.get("PRODUCT_BRAND_FILE") or Path(__file__).resolve().parents[1] / "frontend/product.json")
+    product_id = json.loads(brand_file.read_text(encoding="utf-8"))["product_id"]
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", product_id):
+        raise ValueError("Invalid product ID in shared brand configuration")
+    root = Path("/Library/Application Support") / (product_id + "-host")
     config = json.loads((root / "config.json").read_text())
+    if config["product_id"] != product_id:
+        raise ValueError("Installed host product ID does not match shared branding")
     origin = config["public_origin"]
     prefix = "/" + config["product_id"] + "/webclient"
     tls = ssl.create_default_context(cafile=str(root / config["certificate"]))
@@ -62,7 +76,7 @@ def main():
     def endpoint(action, **fields):
         return call(route + "endpoint/", "POST", {"action": action, **fields}, csrf)
 
-    dirname = "Users/coder/YooDesk-macos-lab/artifacts/yoodesk-file-probe-" + uuid.uuid4().hex
+    dirname = (fixture_root / (product_id + "-file-probe-" + uuid.uuid4().hex)).relative_to("/").as_posix()
     location = {"root_id": "system", "path": dirname}
 
     def transfer(name, size):

@@ -6,7 +6,7 @@ target="$3"
 triplet="$4"
 export DEBIAN_FRONTEND=noninteractive
 # Bound acquisition retries in every dependency-install phase, including desktop packages.
-printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' > /etc/apt/apt.conf.d/80-yoodesk-retries
+printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' > /etc/apt/apt.conf.d/80-component-retries
 # archive.ubuntu.com is unreliable from CI runners (connection refused or
 # timeout). Canonical's Azure mirror serves the same bionic archive.
 if [[ -f /etc/apt/sources.list ]]; then
@@ -34,21 +34,21 @@ export CC=gcc-8 CXX=g++-8
 export VCPKG_MAX_CONCURRENCY=3 CARGO_BUILD_JOBS=3
 # Never acquire host executables built against a newer glibc.
 export VCPKG_FORCE_SYSTEM_BINARIES=1
-mkdir -p /opt/yoodesk-tools
-if [[ ! -x /opt/yoodesk-tools/bin/python3.13 ]]; then
+mkdir -p /opt/component-tools
+if [[ ! -x /opt/component-tools/bin/python3.13 ]]; then
     curl -fL --retry 3 https://www.python.org/ftp/python/3.13.5/Python-3.13.5.tgz -o /tmp/python.tgz
     tar -xf /tmp/python.tgz -C /tmp
     pushd /tmp/Python-3.13.5
-    ./configure --prefix=/opt/yoodesk-tools --with-ensurepip=install
+    ./configure --prefix=/opt/component-tools --with-ensurepip=install
     make -j3
     make install
     popd
 fi
-export PATH="/opt/yoodesk-tools/bin:$PATH"
-if [[ ! -x /opt/yoodesk-tools/bin/cargo ]]; then
+export PATH="/opt/component-tools/bin:$PATH"
+if [[ ! -x /opt/component-tools/bin/cargo ]]; then
     curl -fL --retry 3 "https://static.rust-lang.org/dist/rust-1.99.0-${target}.tar.xz" -o /tmp/rust.tar.xz
     tar -xf /tmp/rust.tar.xz -C /tmp
-    "/tmp/rust-1.99.0-${target}/install.sh" --prefix=/opt/yoodesk-tools --without=rust-docs
+    "/tmp/rust-1.99.0-${target}/install.sh" --prefix=/opt/component-tools --without=rust-docs
 fi
 cd /workspace
 git config --global --add safe.directory /workspace
@@ -57,38 +57,38 @@ git config --global --add safe.directory /workspace/desk-engine/target/drmtap/so
 export CARGO_BUILD_TARGET="$target"
 if [[ "$kind" == desk ]]; then
     # A restored marker covers the old tool key; regenerate it only after all tools validate.
-    rm -f /opt/yoodesk-tools/.ready
+    rm -f /opt/component-tools/.ready
     # System dependency list and LLVM/vcpkg pins come from RustDesk's flutter-build.yml.
     apt-get install -y --no-install-recommends clang-10 libclang-10-dev llvm-10-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgtk-3-dev libpulse-dev libva-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev libxdo-dev libxfixes-dev libxrandr-dev libxtst-dev libxkbcommon-dev libudev-dev libdbus-1-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev
     export LIBCLANG_PATH=/usr/lib/llvm-10/lib
     python3.13 -m pip install 'meson==1.9.0'
     # The pinned vcpkg requires CMake 4.4, whose bundled curl requires OpenSSL 3; Ubuntu 18.04 provides OpenSSL 1.1.
     # Build this tooling dependency against the same old glibc instead of changing the build image.
-    if [[ ! -f /opt/yoodesk-tools/openssl/lib/libssl.a ]]; then
+    if [[ ! -f /opt/component-tools/openssl/lib/libssl.a ]]; then
         curl -fL --retry 3 https://github.com/openssl/openssl/releases/download/openssl-3.5.4/openssl-3.5.4.tar.gz -o /tmp/openssl.tar.gz
         tar -xf /tmp/openssl.tar.gz -C /tmp
         pushd /tmp/openssl-3.5.4
-        ./Configure no-shared no-tests --prefix=/opt/yoodesk-tools/openssl --libdir=lib
+        ./Configure no-shared no-tests --prefix=/opt/component-tools/openssl --libdir=lib
         make -j3
         make install_sw
         popd
     fi
-    if [[ ! -x /opt/yoodesk-tools/bin/cmake ]] || [[ "$(cmake --version | head -n1)" != "cmake version 4.4.0" ]]; then
+    if [[ ! -x /opt/component-tools/bin/cmake ]] || [[ "$(cmake --version | head -n1)" != "cmake version 4.4.0" ]]; then
         curl -fL --retry 3 https://github.com/Kitware/CMake/releases/download/v4.4.0/cmake-4.4.0.tar.gz -o /tmp/cmake.tar.gz
         tar -xf /tmp/cmake.tar.gz -C /tmp
         pushd /tmp/cmake-4.4.0
-        ./bootstrap --prefix=/opt/yoodesk-tools --parallel=3 -- -DCMAKE_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR=/opt/yoodesk-tools/openssl -DOPENSSL_USE_STATIC_LIBS=TRUE
+        ./bootstrap --prefix=/opt/component-tools --parallel=3 -- -DCMAKE_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR=/opt/component-tools/openssl -DOPENSSL_USE_STATIC_LIBS=TRUE
         make -j3
         make install
         popd
     fi
-    if [[ "$platform" == linux-x64 && ! -x /opt/yoodesk-tools/bin/nasm ]]; then
+    if [[ "$platform" == linux-x64 && ! -x /opt/component-tools/bin/nasm ]]; then
         # CMake's NASM include flags require the modern directory handling used by vcpkg.
         curl -fL --retry 3 https://www.nasm.us/pub/nasm/releasebuilds/3.01/nasm-3.01.tar.xz -o /tmp/nasm.tar.xz || \
             curl -fL --retry 3 https://www.nasm.dev/pub/nasm/releasebuilds/3.01/nasm-3.01.tar.xz -o /tmp/nasm.tar.xz
         tar -xf /tmp/nasm.tar.xz -C /tmp
         pushd /tmp/nasm-3.01
-        ./configure --prefix=/opt/yoodesk-tools --disable-doc
+        ./configure --prefix=/opt/component-tools --disable-doc
         make -j3
         make install
         popd
@@ -114,14 +114,14 @@ if [[ "$kind" == desk ]]; then
     # Build the C++17 tool on both CPUs: a musl executable cannot load glibc libcurl.
     # Tools and target dependencies use the Ubuntu 18.04 glibc compiler/sysroot.
     python3.13 scripts/prepare_vcpkg_tool.py
-    if [[ -x /opt/yoodesk-tools/bin/yoodesk-vcpkg ]]; then
-        cp /opt/yoodesk-tools/bin/yoodesk-vcpkg "$VCPKG_ROOT/vcpkg"
+    if [[ -x /opt/component-tools/bin/component-vcpkg ]]; then
+        cp /opt/component-tools/bin/component-vcpkg "$VCPKG_ROOT/vcpkg"
     else
         "$VCPKG_ROOT/bootstrap-vcpkg.sh" -musl -disableMetrics
-        cp "$VCPKG_ROOT/vcpkg" /opt/yoodesk-tools/bin/yoodesk-vcpkg
+        cp "$VCPKG_ROOT/vcpkg" /opt/component-tools/bin/component-vcpkg
     fi
     "$VCPKG_ROOT/vcpkg" version --disable-metrics
-    printf "%s\n" "cmake-4.4.0 rust-1.99.0 vcpkg-9e593 libdl" > /opt/yoodesk-tools/.ready
+    printf "%s\n" "cmake-4.4.0 rust-1.99.0 vcpkg-9e593 libdl" > /opt/component-tools/.ready
     # LLVM 10 includes the ARM64 NEON store intrinsics absent from Ubuntu's GCC 8.
     # Keep the Ubuntu 18 system headers, libstdc++ and glibc baseline.
     if [[ "$platform" == linux-arm64 ]]; then
@@ -141,8 +141,8 @@ if [[ "$kind" == desk ]]; then
     export BINDGEN_EXTRA_CLANG_ARGS="-I$VCPKG_INSTALLED_ROOT/$triplet/include"
     export SODIUM_LIB_DIR="$VCPKG_INSTALLED_ROOT/$triplet/lib"
     unset SODIUM_STATIC SODIUM_SHARED
-    export YOODESK_STATIC_CODEC_DIR="$VCPKG_INSTALLED_ROOT/$triplet/lib"
-    export YOODESK_STATIC_FFMPEG_DIR="$VCPKG_INSTALLED_ROOT/$triplet/lib"
+    export DESK_STATIC_CODEC_DIR="$VCPKG_INSTALLED_ROOT/$triplet/lib"
+    export DESK_STATIC_FFMPEG_DIR="$VCPKG_INSTALLED_ROOT/$triplet/lib"
     # libyuv's vcpkg port does not ship a pkg-config descriptor.
     mkdir -p "$VCPKG_INSTALLED_ROOT/$triplet/lib/pkgconfig"
     cat > "$VCPKG_INSTALLED_ROOT/$triplet/lib/pkgconfig/libyuv.pc" <<EOF
@@ -157,14 +157,14 @@ Cflags: -I\${includedir}
 EOF
     python3.13 scripts/build_engine.py
     cargo test --manifest-path desk-engine/Cargo.toml --locked --release --lib video_ -- --test-threads=1
-    export YOODESK_DESK_ENGINE_LIB_DIR="/workspace/desk-engine/target/$target/release"
+    export DESK_ENGINE_LIB_DIR="/workspace/desk-engine/target/$target/release"
 fi
 if [[ "$kind" == webservice ]]; then
     cargo build --locked --release --features desk-engine --bin web-service
     cargo test --locked --lib
     # The independently released VNC DLL is loaded by the real host in the regression test.
-    python3.13 ci/unpack_test_plugin.py "$platform"
-    export YOODESK_TEST_VNC_LIBRARY="/workspace/artifacts/test-vnc/libyoodesk_vnc.so"
+    test_vnc_library="$(python3.13 ci/unpack_test_plugin.py "$platform")"
+    export WEBSERVICE_TEST_VNC_LIBRARY="$test_vnc_library"
     cargo test --locked --test dynamic_plugins
 else
     cargo build --locked --release --lib

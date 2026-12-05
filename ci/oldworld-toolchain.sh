@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Source on an Ubuntu x64 runner. Keep ABI 1.0 tools and caches isolated.
 set -euo pipefail
-oldworld_tools="${YOODESK_OLDWORLD_TOOLS:-$PWD/.ci-cache/oldworld}"
+oldworld_tools="${OLDWORLD_TOOLS:-$PWD/.ci-cache/oldworld}"
 mkdir -p "$oldworld_tools"
 oldworld_tools="$(cd "$oldworld_tools" && pwd)"
 oldworld_fetch() {
@@ -38,13 +38,13 @@ for entry in json.load(open(sys.argv[1]))['files']:
 PY
 )
 export QEMU_LD_PREFIX="$oldworld_tools/toolchain/sysroot"
-export YOODESK_OLDWORLD_ROOT="$QEMU_LD_PREFIX"
-export YOODESK_OLDWORLD_COMPILER="$oldworld_tools/toolchain/bin/clang"
+export OLDWORLD_ROOT="$QEMU_LD_PREFIX"
+export OLDWORLD_COMPILER="$oldworld_tools/toolchain/bin/clang"
 bash "$(dirname "${BASH_SOURCE[0]}")/oldworld-qemu.sh" "$oldworld_tools"
-export YOODESK_OLDWORLD_QEMU="$oldworld_tools/qemu-oldworld/bin/qemu-loongarch64"
-export YOODESK_OLDWORLD_RUSTC="$oldworld_tools/rust/bin/rustc"
-test -x "$YOODESK_OLDWORLD_COMPILER"
-test -x "$YOODESK_OLDWORLD_QEMU"
+export OLDWORLD_QEMU="$oldworld_tools/qemu-oldworld/bin/qemu-loongarch64"
+export OLDWORLD_RUSTC="$oldworld_tools/rust/bin/rustc"
+test -x "$OLDWORLD_COMPILER"
+test -x "$OLDWORLD_QEMU"
 test -f "$QEMU_LD_PREFIX/lib64/ld.so.1"
 export PATH="$oldworld_tools/toolchain/bin:$PATH"
 bash "$(dirname "${BASH_SOURCE[0]}")/oldworld-cargo.sh" "$oldworld_tools"

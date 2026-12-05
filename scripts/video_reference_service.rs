@@ -1,9 +1,9 @@
 // Static-crate sidecar only. No protobuf field, wire feature or C ABI change.
-static YOODESK_VIDEO_REFERENCES: std::sync::OnceLock<std::sync::Mutex<
-    yoodesk_reference_messages::ReferenceMessages<Message, scrap::codec::EncodedReferenceMetadata>
+static DESK_VIDEO_REFERENCES: std::sync::OnceLock<std::sync::Mutex<
+    desk_adapter_reference_messages::ReferenceMessages<Message, scrap::codec::EncodedReferenceMetadata>
 >> = std::sync::OnceLock::new();
 
-pub fn yoodesk_video_reference_message(message: Message, encoder: &Encoder) -> Arc<Message> {
+pub fn desk_adapter_video_reference_message(message: Message, encoder: &Encoder) -> Arc<Message> {
     let values = match &message.union {
         Some(base::message_proto::message::Union::VideoFrame(video)) => match &video.union {
             Some(base::message_proto::video_frame::Union::Av1s(frames)) if frames.frames.len() == 1 => {
@@ -22,32 +22,32 @@ pub fn yoodesk_video_reference_message(message: Message, encoder: &Encoder) -> A
     };
     let message = Arc::new(message);
     if !values.is_empty() {
-        if let Ok(mut registry) = YOODESK_VIDEO_REFERENCES.get_or_init(||
-            std::sync::Mutex::new(yoodesk_reference_messages::ReferenceMessages::new(256))).lock() {
+        if let Ok(mut registry) = DESK_VIDEO_REFERENCES.get_or_init(||
+            std::sync::Mutex::new(desk_adapter_reference_messages::ReferenceMessages::new(256))).lock() {
             registry.publish(&message, values);
         }
     }
     message
 }
 
-pub fn yoodesk_video_reference_metadata(message: &Arc<Message>, pts: i64)
+pub fn desk_adapter_video_reference_metadata(message: &Arc<Message>, pts: i64)
     -> Option<scrap::codec::EncodedReferenceMetadata>
 {
-    YOODESK_VIDEO_REFERENCES.get()?.lock().ok()?.lookup(message, pts)
+    DESK_VIDEO_REFERENCES.get()?.lock().ok()?.lookup(message, pts)
 }
 
 // Private service policy. Missing is false; no environment/OS-specific flow and
 // no client/network/C ABI field enables this pending runtime/cost acceptance.
-pub const YOODESK_REFERENCE_CONTROL_OPTION: &str = "yoodesk-controlled-reference";
+pub const DESK_REFERENCE_CONTROL_OPTION: &str = "desk-controlled-reference";
 
-pub struct YoodeskReferenceEncoder {
+pub struct DeskReferenceEncoder {
     encoder: Encoder,
-    schedule: yoodesk_reference_schedule::Schedule,
+    schedule: desk_adapter_reference_schedule::Schedule,
 }
 
-impl YoodeskReferenceEncoder {
+impl DeskReferenceEncoder {
     pub fn new(mut encoder: Encoder, requested: bool) -> hbb_common::ResultType<Self> {
-        let schedule = yoodesk_reference_schedule::Schedule::configure(requested,
+        let schedule = desk_adapter_reference_schedule::Schedule::configure(requested,
             || encoder.codec.configure_non_reference())?;
         Ok(Self { encoder, schedule })
     }
@@ -62,30 +62,30 @@ impl YoodeskReferenceEncoder {
     }
 }
 
-impl std::ops::Deref for YoodeskReferenceEncoder {
+impl std::ops::Deref for DeskReferenceEncoder {
     type Target = Encoder;
     fn deref(&self) -> &Encoder { &self.encoder }
 }
 
-impl std::ops::DerefMut for YoodeskReferenceEncoder {
+impl std::ops::DerefMut for DeskReferenceEncoder {
     fn deref_mut(&mut self) -> &mut Encoder { &mut self.encoder }
 }
 
 // Static refinement receives a generic input encoder so coercion to &mut
 // Encoder cannot silently bypass the shared cadence. Existing callers/tests
 // with a plain Encoder keep their original behavior.
-pub trait YoodeskSharedInput {
+pub trait DeskSharedInput {
     fn as_encoder(&self) -> &Encoder;
     fn encode_input(&mut self, frame: scrap::EncodeInput, pts: i64)
         -> hbb_common::ResultType<base::message_proto::VideoFrame>;
 }
-impl YoodeskSharedInput for Encoder {
+impl DeskSharedInput for Encoder {
     fn as_encoder(&self) -> &Encoder { self }
     fn encode_input(&mut self, frame: scrap::EncodeInput, pts: i64)
         -> hbb_common::ResultType<base::message_proto::VideoFrame>
     { self.codec.encode_to_message(frame, pts) }
 }
-impl YoodeskSharedInput for YoodeskReferenceEncoder {
+impl DeskSharedInput for DeskReferenceEncoder {
     fn as_encoder(&self) -> &Encoder { &self.encoder }
     fn encode_input(&mut self, frame: scrap::EncodeInput, pts: i64)
         -> hbb_common::ResultType<base::message_proto::VideoFrame>

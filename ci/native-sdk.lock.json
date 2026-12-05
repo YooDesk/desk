@@ -1,6 +1,10 @@
 {
   "schema_version": 1,
   "version": "v1",
+  "archive_layout": {
+    "manifest": "yoodesk-native-sdk.json",
+    "libraries": "yoodesk-native"
+  },
   "platforms": {
     "linux-mips64el": {
       "url": "https://github.com/YooDesk/desk/releases/download/native-sdk-v1-linux-mips64el/native-sdk-v1-linux-mips64el.tar.xz",

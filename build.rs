@@ -11,9 +11,9 @@ fn main() {
         println!("cargo:rustc-cdylib-link-arg=-Wl,-z,defs");
     }
 
-    // 本仓库只产出 cdylib 插件，没有 bin target；EXE 图标属于宿主程序。
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let _ = brand_build::configure(root);
+    let logo = brand_build::configure(root);
+    brand_build::configure_library_resources(root, &logo);
     let proto_dir = root.join("frontend/protocol/rustdesk");
     let proto = proto_dir.join("message-v1.proto");
     assert!(
@@ -33,7 +33,35 @@ fn main() {
         .expect("生成 RustDesk 端侧消息类型失败");
     println!("cargo:rerun-if-changed={}", proto_dir.display());
 
-    link_engine();
+    link_engine(&logo);
+}
+
+fn verify_engine_brand(library: &std::path::Path, logo: &std::path::Path) {
+    use sha2::{Digest, Sha256};
+
+    let filename = library.file_name().unwrap().to_string_lossy();
+    let record = library.with_file_name(format!("{filename}.brand.json"));
+    println!("cargo:rerun-if-changed={}", record.display());
+    let metadata: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&record).expect("Rebuild the Desk engine with scripts/build_engine.py"),
+    )
+    .expect("Invalid Desk engine brand record");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let product_id = std::fs::read_to_string(out.join("product-id")).expect("Compiled product ID");
+    assert_eq!(metadata["product_id"].as_str(), Some(product_id.as_str()), "Desk engine was built for a different product ID");
+    let definition = std::env::var_os("PRODUCT_BRAND_FILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/product.json"));
+    for (field, path) in [("definition", definition.as_path()), ("logo", logo)] {
+        let checksum = format!("{:x}", Sha256::digest(std::fs::read(path).expect("Read selected brand input")));
+        assert_eq!(metadata["brand_inputs"][field].as_str(), Some(checksum.as_str()),
+            "Desk engine {field} differs from the selected brand; rebuild the static library");
+    }
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(library).unwrap(), &mut hasher)
+        .expect("Read Desk engine static library");
+    let checksum = format!("{:x}", hasher.finalize());
+    assert_eq!(metadata["sha256"].as_str(), Some(checksum.as_str()), "Desk engine checksum mismatch; rebuild the static library");
 }
 
 /// 链接 `desk-engine` 子 crate 产出的静态库（feature `desk-engine`）。
@@ -41,26 +69,27 @@ fn main() {
 /// 子 crate 有自己的 workspace 与锁文件，Cargo 无法把它当作普通的 path 依赖
 /// （RustDesk 的 fork 依赖会与主 crate 冲突）。因此先由 `scripts/build_engine.py`
 /// 单独构建它，这里只负责把产物和它的原生依赖接进链接行。
-fn link_engine() {
+fn link_engine(logo: &std::path::Path) {
     if std::env::var_os("CARGO_FEATURE_DESK_ENGINE").is_none() {
         return;
     }
     let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    println!("cargo:rerun-if-env-changed=YOODESK_DESK_ENGINE_LIB_DIR");
-    let lib_dir = std::env::var_os("YOODESK_DESK_ENGINE_LIB_DIR")
+    println!("cargo:rerun-if-env-changed=DESK_ENGINE_LIB_DIR");
+    let lib_dir = std::env::var_os("DESK_ENGINE_LIB_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| manifest.join("desk-engine").join("target").join("release"));
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
     let library = lib_dir.join(if target_os == "windows" {
-        "yoodesk_desk_engine.lib"
+        "desk_engine.lib"
     } else {
-        "libyoodesk_desk_engine.a"
+        "libdesk_engine.a"
     });
     assert!(
         library.exists(),
         "desk-engine 静态库不存在：{}\n先运行：python -I scripts/build_engine.py",
         library.display()
     );
+    verify_engine_brand(&library, logo);
     // The staged RustDesk patches can change without a Desk crate revision.
     // Refuse an older engine instead of silently relinking stale capture QoS.
     let built_at = std::fs::metadata(&library).unwrap().modified().unwrap();
@@ -68,7 +97,7 @@ fn link_engine() {
         "desk-engine/src/lib.rs",
         "desk-engine/src/video_bridge.rs",
         "desk-engine/src/video_reference_map.rs",
-        "desk-engine/include/yoodesk_engine_v3.h",
+        "desk-engine/include/desk_engine_v3.h",
         "desk-engine/src/video_codec.rs",
         "desk-engine/src/video_negotiation.rs",
         "desk-engine/src/video_window.rs",
@@ -98,18 +127,18 @@ fn link_engine() {
         "scripts/video_reference_messages.rs",
         "scripts/video_reference_service.rs",
         "scripts/video_reference_schedule.rs",
-        "artifacts/rustdesk-engine-src/yoodesk_video_reference_schedule.rs",
-        "artifacts/rustdesk-engine-src/yoodesk_video_reference_service.rs",
+        "artifacts/rustdesk-engine-src/desk_adapter_video_reference_schedule.rs",
+        "artifacts/rustdesk-engine-src/desk_adapter_video_reference_service.rs",
         "scripts/patch_aom_colors.py",
         "artifacts/rustdesk-engine-src/libs/scrap/src/common/aom.rs",
-        "artifacts/rustdesk-engine-src/yoodesk_video_quality_update.rs",
-        "artifacts/rustdesk-engine-src/yoodesk_video_refresh_gate.rs",
+        "artifacts/rustdesk-engine-src/desk_adapter_video_quality_update.rs",
+        "artifacts/rustdesk-engine-src/desk_adapter_video_refresh_gate.rs",
         "artifacts/rustdesk-engine-src/src/server/video_service/static_refresh.rs",
         "artifacts/hwcodec-patched/cpp/ffmpeg_ram/ffmpeg_ram_encode.cpp",
         "artifacts/hwcodec-patched/cpp/ffmpeg_ram/ffmpeg_ram_ffi.h",
         "artifacts/hwcodec-patched/src/ffmpeg_ram/encode.rs",
         "scripts/frame_wait.rs",
-        "artifacts/rustdesk-engine-src/yoodesk_frame_wait.rs",
+        "artifacts/rustdesk-engine-src/desk_adapter_frame_wait.rs",
         "artifacts/rustdesk-engine-src/src/server/video_qos.rs",
         "artifacts/rustdesk-engine-src/src/server/video_service.rs",
     ] {
@@ -124,7 +153,7 @@ fn link_engine() {
         }
     }
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
-    println!("cargo:rustc-link-lib=static=yoodesk_desk_engine");
+    println!("cargo:rustc-link-lib=static=desk_engine");
     println!("cargo:rerun-if-changed={}", library.display());
     if target_os == "macos" {
         let dependencies = lib_dir.join("native-static-libs.txt");
@@ -155,14 +184,14 @@ fn link_engine() {
             "x265",
             "z",
         ];
-        println!("cargo:rerun-if-env-changed=YOODESK_STATIC_CODEC_DIR");
-        println!("cargo:rerun-if-env-changed=YOODESK_STATIC_FFMPEG_DIR");
-        let static_codecs = std::env::var_os("YOODESK_STATIC_CODEC_DIR");
-        let static_ffmpeg = std::env::var_os("YOODESK_STATIC_FFMPEG_DIR");
-        println!("cargo:rerun-if-env-changed=YOODESK_STATIC_AOM_DIR");
-        println!("cargo:rerun-if-env-changed=YOODESK_STATIC_YUV_DIR");
-        let static_aom = std::env::var_os("YOODESK_STATIC_AOM_DIR");
-        let static_yuv = std::env::var_os("YOODESK_STATIC_YUV_DIR");
+        println!("cargo:rerun-if-env-changed=DESK_STATIC_CODEC_DIR");
+        println!("cargo:rerun-if-env-changed=DESK_STATIC_FFMPEG_DIR");
+        let static_codecs = std::env::var_os("DESK_STATIC_CODEC_DIR");
+        let static_ffmpeg = std::env::var_os("DESK_STATIC_FFMPEG_DIR");
+        println!("cargo:rerun-if-env-changed=DESK_STATIC_AOM_DIR");
+        println!("cargo:rerun-if-env-changed=DESK_STATIC_YUV_DIR");
+        let static_aom = std::env::var_os("DESK_STATIC_AOM_DIR");
+        let static_yuv = std::env::var_os("DESK_STATIC_YUV_DIR");
         let static_search =
             std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("static-native");
         if static_ffmpeg.is_some() || static_codecs.is_some() || static_aom.is_some() || static_yuv.is_some() {
@@ -181,7 +210,7 @@ fn link_engine() {
                     );
                     println!("cargo:rerun-if-changed={}", archive.display());
                     // The sysroot can also contain distro archives with the same names.
-                    std::fs::copy(&archive, static_search.join(format!("libyoodesk_{name}.a")))
+                    std::fs::copy(&archive, static_search.join(format!("libdesk_adapter_{name}.a")))
                         .expect("Stage selected static archive");
                 }
             }
@@ -254,14 +283,14 @@ fn link_engine() {
             "pthread",
         ] {
             if link_static(name) {
-                println!("cargo:rustc-link-lib=static=yoodesk_{name}");
+                println!("cargo:rustc-link-lib=static=desk_adapter_{name}");
             } else {
                 println!("cargo:rustc-link-lib={name}");
             }
         }
         if static_ffmpeg.is_some() {
             for name in ["x264", "x265", "z"] {
-                println!("cargo:rustc-link-lib=static=yoodesk_{name}");
+                println!("cargo:rustc-link-lib=static=desk_adapter_{name}");
             }
             // Drivers remain provided by the host; FFmpeg's VAAPI glue needs their ABI.
             for name in ["va-drm", "va", "atomic"] {

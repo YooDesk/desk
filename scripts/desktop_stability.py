@@ -46,7 +46,7 @@ def samples(file):
 def windows_stage():
     # Inherit the desktop user's LocalAppData ACL. An elevated Python-created
     # 0700 directory can be owned by Administrators and deny the limited task.
-    stage = Path(os.environ["LOCALAPPDATA"]) / f"YooDesk-Stability-{uuid.uuid4().hex}"
+    stage = Path(os.environ["LOCALAPPDATA"]) / f"Desk-Stability-{uuid.uuid4().hex}"
     stage.mkdir()
     try:
         yield stage
@@ -149,7 +149,9 @@ def run_linux(args, node, runner, config, report, motion_report):
     original = config.read_bytes()
     metadata = config.stat()
     candidate = None
-    service = args.service or "yoodesk-webservice.service"
+    product_id = json.loads(original)["product_id"]
+    product_env = product_id.replace("-", "_")
+    service = args.service or f"{product_id}-webservice.service"
 
     def restart():
         subprocess.run(["systemctl", "restart", service], check=True, timeout=60)
@@ -184,7 +186,7 @@ def run_linux(args, node, runner, config, report, motion_report):
             else (
                 "drm"
                 if selected == "wayland"
-                and desktop.get("YOODESK_ENGINE_DRM_ENABLED") == "1"
+                and desktop.get(f"{product_env}_ENGINE_DRM_ENABLED") == "1"
                 else "portal" if selected == "wayland" else None
             )
         )
@@ -195,7 +197,7 @@ def run_linux(args, node, runner, config, report, motion_report):
         if runtime.stat().st_uid != uid:
             raise RuntimeError("Graphical runtime directory owner mismatch")
         with tempfile.TemporaryDirectory(
-            prefix="yoodesk-stability-", dir=runtime
+            prefix="desk-stability-", dir=runtime
         ) as directory:
             stage = Path(directory)
             os.chown(stage, uid, user.pw_gid)
@@ -212,7 +214,7 @@ def run_linux(args, node, runner, config, report, motion_report):
             graphical.update(
                 XDG_RUNTIME_DIR=str(runtime),
                 GDK_BACKEND="x11" if backend == "x11" else "wayland",
-                YOODESK_STABILITY_FIXTURE_DIR=directory,
+                DESK_STABILITY_FIXTURE_DIR=directory,
             )
             child = subprocess.Popen(
                 [
@@ -239,7 +241,7 @@ def run_linux(args, node, runner, config, report, motion_report):
                 else:
                     raise RuntimeError("GTK fixture did not animate")
                 print(f"GTK motion verified; testing {backend}.", flush=True)
-                env = dict(os.environ, YOODESK_STABILITY_FIXTURE_DIR=directory)
+                env = dict(os.environ, DESK_STABILITY_FIXTURE_DIR=directory)
                 if args.browsers_path:
                     env["PLAYWRIGHT_BROWSERS_PATH"] = args.browsers_path
                 run_browser(args, node, runner, config, report, backend, env)
@@ -274,7 +276,7 @@ def run_linux(args, node, runner, config, report, motion_report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--node", default="node")
-    parser.add_argument("--config", type=Path)
+    parser.add_argument("--config", type=Path, required=True, help="Config file for the installed WebService")
     parser.add_argument(
         "--report", type=Path, help="Defaults to a unique timestamped file"
     )
@@ -289,15 +291,7 @@ def main():
     if not all(1 <= value <= 100 for value in (args.cycles, args.full_cycles)):
         parser.error("Cycle counts must be 1..100")
     windows = os.name == "nt"
-    config = args.config or (
-        (
-            Path(os.environ["ProgramData"])
-            / "yoodesk-WebService/yoodesk-web-service/config.json"
-        )
-        if windows
-        else Path("/etc/yoodesk/yoodesk-webservice/config.json")
-    )
-    config = config.absolute()
+    config = args.config.absolute()
     runner = Path(__file__).with_name("desktop_stability.mjs").resolve()
     fixture = Path(__file__).with_name("desktop_stability_windows.ps1")
     node = shutil.which(args.node)
@@ -320,7 +314,7 @@ def main():
         parser.error(
             "Windows requires --backend auto and desktop_stability_windows.ps1"
         )
-    task = ps_literal("YooDesk-Stability-" + uuid.uuid4().hex)
+    task = ps_literal("Desk-Stability-" + uuid.uuid4().hex)
     with windows_stage() as stage:
         animation = stage / "windows-motion.ps1"
         shutil.copyfile(fixture, animation)

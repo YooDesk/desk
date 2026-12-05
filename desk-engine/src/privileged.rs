@@ -27,10 +27,10 @@ pub(crate) fn capture_geometry() -> Result<Option<Vec<[i32; 4]>>, String> {
 
 /// 已获helper支持的DRM只取成熟consumer几何，不得在枚举/码率阶段先进入Portal。
 pub(crate) fn drm_geometry() -> Result<Option<Vec<[i32; 4]>>, String> {
-    if std::env::var("YOODESK_ENGINE_DRM_ENABLED").as_deref() != Ok("1") {
+    if std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_"))).as_deref() != Ok("1") {
         return Ok(None);
     }
-    let displays = librustdesk::yoodesk_drm_display_infos()
+    let displays = librustdesk::desk_adapter_drm_display_infos()
         .filter(|displays| !displays.is_empty())
         .ok_or("DRM helper geometry unavailable")?;
     let geometry = displays
@@ -64,7 +64,7 @@ pub(crate) fn drm_geometry() -> Result<Option<Vec<[i32; 4]>>, String> {
 }
 /// 品牌私有共享命名空间，保留Unix路径长度预算。
 pub(crate) fn configure_namespace() -> Result<(), String> {
-    if let Some(value) = std::env::var_os("YOODESK_ENGINE_NAMESPACE") {
+    if let Some(value) = std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_"))) {
         let value = value.into_string().map_err(|_| "invalid namespace")?;
         if !value.starts_with(&format!("{}DeskEngine-", env!("PRODUCT_ID")))
             || value.len() > 74
@@ -120,7 +120,7 @@ fn restrict_drm(uid: u32, gid: u32) -> Result<(), String> {
 pub extern "C" fn yd_engine_linux_privileged_init(uid: u32, gid: u32) -> i32 {
     if uid == 0
         || unsafe { hbb_common::libc::geteuid() } != 0
-        || std::env::var_os("YOODESK_ENGINE_NAMESPACE").is_none()
+        || std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_"))).is_none()
     {
         return crate::YD_ERR_STATE;
     }
@@ -133,7 +133,7 @@ pub extern "C" fn yd_engine_linux_privileged_init(uid: u32, gid: u32) -> i32 {
         log::warn!("DRM unsupported: {e}");
         return crate::YD_ERR_STATE;
     }
-    if std::env::var_os("YOODESK_ENGINE_HELPER_DRM_PROBE_ONLY").is_some() {
+    if std::env::var_os(format!("{}_ENGINE_HELPER_DRM_PROBE_ONLY", env!("PRODUCT_ID").replace('-', "_"))).is_some() {
         return crate::YD_OK;
     }
     // 上游完整service loop原本维护此缓存；嵌入宿主只启动DRM producer，
@@ -173,18 +173,18 @@ mod tests {
     #[ignore = "run in a dedicated user process: changes native backend environment"]
     fn enabled_drm_missing_helper_never_enters_portal() {
         std::env::set_var(
-            "YOODESK_ENGINE_NAMESPACE",
+            format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_")),
             format!(
                 "{}DeskEngine-test{}",
                 env!("PRODUCT_ID"),
                 std::process::id()
             ),
         );
-        std::env::set_var("YOODESK_ENGINE_DRM_ENABLED", "1");
+        std::env::set_var(format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_")), "1");
         std::env::set_var("RUSTDESK_FORCED_DISPLAY_SERVER", "wayland");
         std::env::set_var(
             "DBUS_SESSION_BUS_ADDRESS",
-            "unix:path=/nonexistent-yoodesk-portal",
+            "unix:path=/nonexistent-desk-test-portal",
         );
         configure_namespace().unwrap();
         assert!(!crate::wayland_portal::enabled());

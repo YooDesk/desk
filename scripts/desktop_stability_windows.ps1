@@ -1,11 +1,11 @@
-param([string]$FixtureDirectory=(Join-Path $env:LOCALAPPDATA 'YooDesk-Stability'))
+param([string]$FixtureDirectory=(Join-Path $env:LOCALAPPDATA 'Desk-Stability'))
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $stage=$FixtureDirectory
 New-Item -ItemType Directory -Path $stage -Force|Out-Null
 $form=New-Object System.Windows.Forms.Form
-$form.Text='YooDesk isolated stability animation'
+$form.Text='Desk isolated stability animation'
 $form.ClientSize=New-Object System.Drawing.Size(640,320)
 $form.TopMost=$true
 $timer=New-Object System.Windows.Forms.Timer

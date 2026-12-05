@@ -15,7 +15,7 @@ impl Pacer {
         Self {
             next: None, interval: Duration::ZERO,
             #[cfg(windows)]
-            _priority: if high_fps && std::env::var("YOODESK_EMBEDDED_ENGINE").as_deref() == Ok("1") {
+            _priority: if high_fps && std::env::var("DESK_EMBEDDED_ENGINE").as_deref() == Ok("1") {
                 capture_priority::Guard::new()
             } else { None },
         }

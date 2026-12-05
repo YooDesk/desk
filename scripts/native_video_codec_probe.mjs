@@ -48,7 +48,7 @@ try{
         result.config=config;
         if(acceleration==='recovery'){
           state={decoderGeneration:(state?.decoderGeneration||0)+1,stream:null,submitted:new Map(),stats:{frames:0}};
-          window.__yoodeskDesk={};
+          window[document.documentElement.dataset.productId + '-desk-diagnostics']={};
           // Replay the synthetic keyframe sequence after the actual error callback.
           // Production recovery requests a fresh keyframe from the shared encoder.
           for(let attempt=0;attempt<2;attempt++){

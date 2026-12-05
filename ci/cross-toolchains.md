@@ -1,4 +1,4 @@
-# YooDesk cross toolchains for the Linux ports (loong64, mips64el)
+# Cross toolchains for the Linux ports (loong64, mips64el)
 
 All artifacts are pinned by exact URL and SHA256 (or by immutable archive
 timestamp); any mismatch fails the build. Host tools run inside the Ubuntu
@@ -89,10 +89,12 @@ They include the target sysroot's headers and libraries, OpenH264 archives
 and public headers, mozjpeg archives and headers, and the LoongArch DRM
 runtime. MIPS also includes PIC static AOM 3.14.1 and libyuv.
 
-SDK releases use `native-sdk-v1-linux-loong64` and
-`native-sdk-v1-linux-mips64el`; they do not replace the latest desk plugin
-release. Existing assets are immutable. Public OpenH264 headers are also
-available as a separate archive for SDKs published before header packaging.
+New SDK archives with the neutral layout publish under
+`native-sdk-layout-v2-<platform>` and do not replace the latest desk plugin
+release. The SDK payload version remains unchanged. The accompanying OpenH264
+headers use the same library directory as the SDK. Existing published assets
+remain immutable; update the download locks only after the replacement URL,
+SHA256 and archive layout are verified.
 
 For an intentional dependency upgrade, bump the SDK version and dependency
 pins, remove the affected platform's lock entry, run the cross build to

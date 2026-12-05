@@ -9,15 +9,15 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
 +    login_buttons: usize,
 +    login_pointer: Option<(i32, i32)>,
  }
-
+ 
  impl Enigo {
 @@ -170,24 +173,93 @@
      }
  }
-
+ 
 +// LoginWindow only: retain the normal Aqua input path for all other workers.
 +fn loginwindow_input() -> bool {
-+    std::env::var("YOODESK_MACOS_LOGINWINDOW").as_deref() == Ok("1")
++    std::env::var(format!("{}_MACOS_LOGINWINDOW", env!("DESK_ENGINE_PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1")
 +}
 +
 +impl Enigo {
@@ -127,7 +127,7 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
  }
 @@ -215,6 +290,14 @@
      }
-
+ 
      fn mouse_move_relative(&mut self, x: i32, y: i32) {
 +        if loginwindow_input() {
 +            if let Some((current_x, current_y)) = self.login_pointer {
@@ -142,7 +142,7 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
          let current_y = (display_height as i32) - y_inv;
 @@ -262,6 +345,9 @@
      }
-
+ 
      fn mouse_down(&mut self, button: MouseButton) -> crate::ResultType {
 +        if loginwindow_input() {
 +            return self.loginwindow_mouse_button(button, true);
@@ -152,7 +152,7 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
              if t.elapsed().as_millis() as u32 <= self.double_click_interval {
 @@ -310,6 +396,12 @@
      }
-
+ 
      fn mouse_up(&mut self, button: MouseButton) {
 +        if loginwindow_input() {
 +            if let Err(error) = self.loginwindow_mouse_button(button, false) {
@@ -165,7 +165,7 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
              MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseUp, None),
 @@ -353,6 +445,10 @@
      }
-
+ 
      fn mouse_scroll_x(&mut self, length: i32) {
 +        if loginwindow_input() {
 +            Self::post_loginwindow_scroll(length, 0);
@@ -173,10 +173,10 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
 +        }
          let mut scroll_direction = -1; // 1 left -1 right;
          let mut length = length;
-
+ 
 @@ -380,6 +476,10 @@
      }
-
+ 
      fn mouse_scroll_y(&mut self, length: i32) {
 +        if loginwindow_input() {
 +            Self::post_loginwindow_scroll(0, length);
@@ -184,10 +184,10 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
 +        }
          let mut scroll_direction = -1; // 1 left -1 right;
          let mut length = length;
-
+ 
 @@ -419,6 +519,32 @@
      }
-
+ 
      fn key_sequence(&mut self, sequence: &str) {
 +        if loginwindow_input() {
 +            let shifted = r#"~!@#$%^&*()_+{}|:"<>?"#;
@@ -219,7 +219,7 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
          // TODO(dustin): This could be improved by aggregating 20 bytes worth of graphemes at a time
          // but i am unsure what would happen for grapheme clusters greater than 20 bytes ...
 @@ -448,6 +574,12 @@
-
+ 
      fn key_click(&mut self, key: Key) {
          let keycode = self.key_to_keycode(key);
 +        if loginwindow_input() && keycode != u16::MAX {
@@ -232,7 +232,7 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
              hbb_common::throttled_log!(
                  KEYBOARD_ERROR_LOG_INTERVAL,
 @@ -488,6 +620,9 @@
-
+ 
      fn key_down(&mut self, key: Key) -> crate::ResultType {
          let code = self.key_to_keycode(key);
 +        if loginwindow_input() && code != u16::MAX {
@@ -242,7 +242,7 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
              return Err("".into());
          }
 @@ -501,6 +636,12 @@
-
+ 
      fn key_up(&mut self, key: Key) {
          let code = self.key_to_keycode(key);
 +        if loginwindow_input() && code != u16::MAX {
@@ -255,7 +255,7 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
              hbb_common::throttled_log!(
                  KEYBOARD_ERROR_LOG_INTERVAL,
 @@ -529,6 +670,9 @@
-
+ 
      fn get_key_state(&mut self, key: Key) -> bool {
          let keycode = self.key_to_keycode(key);
 +        if loginwindow_input() {
@@ -275,13 +275,13 @@ diff --git a/libs/enigo/src/macos/macos_impl.rs b/libs/enigo/src/macos/macos_imp
 +            return;
 +        }
          let pressed = Self::pressed_buttons();
-
+ 
          // Determine event type and corresponding mouse button based on pressed buttons.
 @@ -672,6 +822,7 @@
              Key::RightAlt => kVK_RightOption,
-
+ 
              Key::Raw(raw_keycode) => raw_keycode,
 +            Key::Layout(c) if loginwindow_input() => self.map_key_board_en(c),
              Key::Layout(c) => self.map_key_board(c),
-
+ 
              Key::Super | Key::Command | Key::Windows | Key::Meta => kVK_Command,

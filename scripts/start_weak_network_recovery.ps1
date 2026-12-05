@@ -41,76 +41,75 @@ foreach ($artifact in $expected.Keys) {
     }
 }
 if ($Run) {
-    $existing = @(Get-CimInstance Win32_Process | Where-Object {
-        $_.ExecutablePath -and @($gatewayPath, $nativePath, $hostPath) -contains $_.ExecutablePath
-    })
-    if ($existing.Count) { throw 'Fixed lab services are already running; refusing to start replacements.' }
+    throw 'Pinned experiment binaries predate brand-scoped lab flags. Rebuild and repin the experiment binaries before running.'
 }
 
+$brandFile = if ($env:PRODUCT_BRAND_FILE) { $env:PRODUCT_BRAND_FILE } else { Join-Path $workspaceRoot 'common/product.json' }
+$productEnv = (Get-Content -LiteralPath $brandFile -Raw -Encoding UTF8 | ConvertFrom-Json).product_id.Replace('-', '_')
 $savedFlags = @{}
-$flagPattern = '^YOODESK_(MEDIA_|LAB_|NVENC_|VIDEO_|SCTP_|UDP_)'
+$flagPattern = '^' + [regex]::Escape($productEnv) + '_(MEDIA_|LAB_|NVENC_|VIDEO_|SCTP_|UDP_|H264_NAL_DIAGNOSTICS$)'
 Get-ChildItem Env: | Where-Object Name -Match $flagPattern | ForEach-Object {
     $savedFlags[$_.Name] = $_.Value
     Remove-Item -LiteralPath ('Env:' + $_.Name)
 }
 try {
-    $env:YOODESK_MEDIA_ENTRY_ROLE = $EntryRole
-    $env:YOODESK_MEDIA_DEVICE_ROLE = $DeviceRole
-    foreach ($name in @('YOODESK_LAB_CARRIER_LANES', 'YOODESK_LAB_CARRIER_RESUME',
-            'YOODESK_LAB_FILE_CREDENTIALS', 'YOODESK_LAB_SESSION_DIAGNOSTICS',
-            'YOODESK_MEDIA_V2', 'YOODESK_MEDIA_CARRIER_LANES', 'YOODESK_MEDIA_CARRIER_RESUME',
-            'YOODESK_MEDIA_SMOKE_OWNED_SOURCE', 'YOODESK_MEDIA_V2_DIAGNOSTICS',
-            'YOODESK_MEDIA_BRIDGE_DIAGNOSTICS',
-            'YOODESK_MEDIA_SMOKE_NATIVE_CLEANUP', 'YOODESK_VIDEO_METRICS',
-            'YOODESK_VIDEO_QOS_DIAGNOSTICS')) {
+    $env:DESK_ACCEPTANCE_MEDIA_ENTRY_ROLE = $EntryRole
+    $env:DESK_ACCEPTANCE_MEDIA_DEVICE_ROLE = $DeviceRole
+    foreach ($name in @("${productEnv}_LAB_CARRIER_LANES", "${productEnv}_LAB_CARRIER_RESUME",
+            "${productEnv}_LAB_FILE_CREDENTIALS", "${productEnv}_LAB_SESSION_DIAGNOSTICS",
+            "${productEnv}_MEDIA_V2", 'DESK_ACCEPTANCE_MEDIA_CARRIER_LANES', 'DESK_ACCEPTANCE_MEDIA_CARRIER_RESUME',
+            'DESK_ACCEPTANCE_MEDIA_SMOKE_OWNED_SOURCE', "${productEnv}_MEDIA_V2_DIAGNOSTICS",
+            "${productEnv}_MEDIA_BRIDGE_DIAGNOSTICS",
+            'DESK_ACCEPTANCE_MEDIA_SMOKE_NATIVE_CLEANUP', 'DESK_VIDEO_METRICS',
+            'DESK_VIDEO_QOS_DIAGNOSTICS')) {
         Set-Item -LiteralPath ('Env:' + $name) -Value '1'
     }
     switch ($Scenario) {
-        'Recovery' { $env:YOODESK_MEDIA_DECODE_RECOVERY_PROBE = '1' }
+        'Recovery' { $env:DESK_ACCEPTANCE_MEDIA_DECODE_RECOVERY_PROBE = '1' }
         'Loss' {
-            $env:YOODESK_SCTP_RECOVERY_DIAGNOSTICS = '1'
-            $env:YOODESK_MEDIA_FRAGMENT_DIAGNOSTICS = '1'
-            $env:YOODESK_MEDIA_SMOKE_LOSS = '1'
-            $env:YOODESK_MEDIA_SMOKE_LOSS_DURATION_MS = '600000'
-            $env:YOODESK_MEDIA_SMOKE_LOSS_PERCENT = '10'
+            $env:SCTP_RECOVERY_DIAGNOSTICS = '1'
+            Set-Item -LiteralPath "Env:${productEnv}_MEDIA_FRAGMENT_DIAGNOSTICS" -Value '1'
+            $env:DESK_ACCEPTANCE_MEDIA_SMOKE_LOSS = '1'
+            $env:DESK_ACCEPTANCE_MEDIA_SMOKE_LOSS_DURATION_MS = '600000'
+            $env:DESK_ACCEPTANCE_MEDIA_SMOKE_LOSS_PERCENT = '10'
         }
         'Files' {
-            $env:YOODESK_SCTP_RECOVERY_DIAGNOSTICS = '1'
-            $env:YOODESK_MEDIA_FRAGMENT_DIAGNOSTICS = '1'
-            $env:YOODESK_MEDIA_SMOKE_FILES = '1'
-            $env:YOODESK_MEDIA_SMOKE_UDP_FILES_DELAY_MS = '0'
-            $env:YOODESK_MEDIA_SMOKE_UDP_FILES_LOSS_PERCENT = '5'
-            $env:YOODESK_MEDIA_SMOKE_UDP_FILES_MIB = '64'
-            $env:YOODESK_MEDIA_SMOKE_TURN_FILES_MIB = '64'
+            $env:SCTP_RECOVERY_DIAGNOSTICS = '1'
+            Set-Item -LiteralPath "Env:${productEnv}_MEDIA_FRAGMENT_DIAGNOSTICS" -Value '1'
+            $env:DESK_ACCEPTANCE_MEDIA_SMOKE_FILES = '1'
+            $env:DESK_ACCEPTANCE_MEDIA_SMOKE_UDP_FILES_DELAY_MS = '0'
+            $env:DESK_ACCEPTANCE_MEDIA_SMOKE_UDP_FILES_LOSS_PERCENT = '5'
+            $env:DESK_ACCEPTANCE_MEDIA_SMOKE_UDP_FILES_MIB = '64'
+            $env:DESK_ACCEPTANCE_MEDIA_SMOKE_TURN_FILES_MIB = '64'
         }
-        'Rate5Mbps' { $env:YOODESK_MEDIA_UDP_RATE_BPS = '5000000' }
-        'Outage' { $env:YOODESK_MEDIA_UDP_DROP = '1' }
-        'Delay' { $env:YOODESK_UDP_DELAY_MS = '50' }
+        'Rate5Mbps' { $env:DESK_ACCEPTANCE_MEDIA_UDP_RATE_BPS = '5000000' }
+        'Outage' { $env:DESK_ACCEPTANCE_MEDIA_UDP_DROP = '1' }
+        'Delay' { $env:DESK_ACCEPTANCE_UDP_DELAY_MS = '50' }
     }
-    $env:YOODESK_MEDIA_PROFILE = $MediaProfile
+    $env:DESK_ACCEPTANCE_MEDIA_PROFILE = $MediaProfile
     $modeArguments = @('--media-smoke', '--media-smoke-runs', "$Runs")
     if ($Scenario -eq 'Authority') {
-        Remove-Item Env:YOODESK_MEDIA_SMOKE_OWNED_SOURCE,Env:YOODESK_MEDIA_SMOKE_NATIVE_CLEANUP,Env:YOODESK_MEDIA_CARRIER_RESUME
+        Remove-Item Env:DESK_ACCEPTANCE_MEDIA_SMOKE_OWNED_SOURCE,Env:DESK_ACCEPTANCE_MEDIA_SMOKE_NATIVE_CLEANUP,Env:DESK_ACCEPTANCE_MEDIA_CARRIER_RESUME
         $modeArguments = @('--role-authority')
-        $env:YOODESK_MEDIA_AUTHORITY_CLOSE = $AuthorityClose
-        $env:YOODESK_MEDIA_AUTHORITY_LEASE = $AuthorityLease
+        $env:DESK_ACCEPTANCE_MEDIA_AUTHORITY_CLOSE = $AuthorityClose
+        $env:DESK_ACCEPTANCE_MEDIA_AUTHORITY_LEASE = $AuthorityLease
         if ($LegacyCarrier) {
-            $env:YOODESK_MEDIA_AUTHORITY_LEGACY = '1'
-            Remove-Item Env:YOODESK_MEDIA_CARRIER_LANES,Env:YOODESK_LAB_CARRIER_LANES,Env:YOODESK_LAB_CARRIER_RESUME
+            $env:DESK_ACCEPTANCE_MEDIA_AUTHORITY_LEGACY = '1'
+            Remove-Item -LiteralPath 'Env:DESK_ACCEPTANCE_MEDIA_CARRIER_LANES', "Env:${productEnv}_LAB_CARRIER_LANES", "Env:${productEnv}_LAB_CARRIER_RESUME"
         }
     }
     $mediaPath = 'turn'
     $captureFps = '20'
     $bitrate = '4000000'
     if ($fpsMode) {
-        foreach ($name in @('YOODESK_MEDIA_CARRIER_RESUME', 'YOODESK_MEDIA_SMOKE_OWNED_SOURCE',
-                'YOODESK_MEDIA_SMOKE_NATIVE_CLEANUP')) {
+        foreach ($name in @('DESK_ACCEPTANCE_MEDIA_CARRIER_RESUME', 'DESK_ACCEPTANCE_MEDIA_SMOKE_OWNED_SOURCE',
+                'DESK_ACCEPTANCE_MEDIA_SMOKE_NATIVE_CLEANUP')) {
             Remove-Item -LiteralPath ('Env:' + $name) -ErrorAction SilentlyContinue
         }
-        $env:YOODESK_MEDIA_WAKE_DISPLAY = '1'
+        $env:DESK_ACCEPTANCE_MEDIA_WAKE_DISPLAY = '1'
         if ($Scenario -eq 'InputFiles') {
-            $env:YOODESK_MEDIA_INPUT_PROBE = '1'
-            $env:YOODESK_MEDIA_INPUT_FILES = '1'
+            $env:DESK_ACCEPTANCE_MEDIA_INPUT_PROBE = '1'
+            $env:DESK_ACCEPTANCE_MEDIA_INPUT_FILES = '1'
         }
         $modeArguments = @('--media-fps')
         $mediaPath = 'stun'

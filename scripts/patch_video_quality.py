@@ -31,21 +31,21 @@ def patch(tree: Path) -> None:
 
     path = tree / 'src/server/video_service.rs'
     original = path.read_text(encoding='utf-8')
-    declaration = '    let mut quality_update = yoodesk_video_quality_update::QualityUpdate::default();\n'
+    declaration = '    let mut quality_update = desk_adapter_video_quality_update::QualityUpdate::default();\n'
     changed = original.replace(declaration, '')
     # Preserve the pipeline adapter's contiguous initializer anchor. Clean up
     # an earlier draft that could cause the pipeline initializer to be repeated.
-    metrics = '    let mut pipeline_metrics = yoodesk_video_metrics::Metrics::new();\n'
+    metrics = '    let mut pipeline_metrics = desk_adapter_video_metrics::Metrics::new();\n'
     while metrics + metrics in changed:
         changed = changed.replace(metrics + metrics, metrics)
-    pacing = '    let mut frame_pacer = yoodesk_video_pacing::Pacer::new(VIDEO_QOS.lock().unwrap().encoder_fps() > 60);\n'
+    pacing = '    let mut frame_pacer = desk_adapter_video_pacing::Pacer::new(VIDEO_QOS.lock().unwrap().encoder_fps() > 60);\n'
     changed = once(changed, pacing, pacing + declaration)
     changed = once(changed,
         '        check_qos(\n            &mut encoder,\n            &mut quality,',
         '        check_qos(\n            &mut encoder,\n            &mut quality_update,\n            &mut quality,')
     changed = once(changed,
         'fn check_qos(\n    encoder: &mut Encoder,\n    ratio: &mut f32,',
-        'fn check_qos(\n    encoder: &mut Encoder,\n    quality_update: &mut yoodesk_video_quality_update::QualityUpdate,\n    ratio: &mut f32,')
+        'fn check_qos(\n    encoder: &mut Encoder,\n    quality_update: &mut desk_adapter_video_quality_update::QualityUpdate,\n    ratio: &mut f32,')
     changed = once(changed, '''    if *ratio != video_qos.ratio() {
         *ratio = video_qos.ratio();
         if encoder.support_changing_quality() {
@@ -65,12 +65,12 @@ def patch(tree: Path) -> None:
             }
         } else {
             *ratio = target;''')
-    module = '\nmod yoodesk_video_quality_update { include!("../../yoodesk_video_quality_update.rs"); }\n'
+    module = '\nmod desk_adapter_video_quality_update { include!("../../desk_adapter_video_quality_update.rs"); }\n'
     if module not in changed:
         changed += module
     if changed != original:
         path.write_text(changed, encoding='utf-8')
-    helper = tree / 'yoodesk_video_quality_update.rs'
+    helper = tree / 'desk_adapter_video_quality_update.rs'
     content = (ROOT / 'scripts/video_quality_update.rs').read_bytes()
     if not helper.exists() or helper.read_bytes() != content:
         helper.write_bytes(content)

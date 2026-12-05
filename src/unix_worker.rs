@@ -15,7 +15,7 @@ use std::{
         io::AsRawFd,
         net::{UnixListener, UnixStream},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -113,6 +113,26 @@ fn verify(stream: &UnixStream, pid: u32, uid: u32) -> io::Result<()> {
 const RUN_DIR: &str = "/private/var/run";
 #[cfg(target_os = "linux")]
 const RUN_DIR: &str = "/run";
+const WORKER_SOCKET: &str = "worker.sock";
+
+fn worker_socket_directory(run_dir: &Path, product: &str, nonce: &str) -> PathBuf {
+    run_dir.join(format!("{product}.desk-{nonce}"))
+}
+
+fn is_branded_worker_socket(socket: &Path, run_dir: &Path, product: &str) -> bool {
+    if socket.file_name().and_then(|name| name.to_str()) != Some(WORKER_SOCKET) {
+        return false;
+    }
+    let Some(directory) = socket.parent() else {
+        return false;
+    };
+    if directory.parent() != Some(run_dir) {
+        return false;
+    }
+    directory.file_name().and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(&format!("{product}.desk-")))
+        .is_some_and(|nonce| nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "desktop IPC protocol")
 }
@@ -173,12 +193,11 @@ impl UnixEndpoint {
                 "desktop broker requires root",
             ));
         }
-        let directory = PathBuf::from(format!(
-            "{RUN_DIR}/{}-desktop-{}-{}",
+        let directory = worker_socket_directory(
+            Path::new(RUN_DIR),
             env!("PRODUCT_ID"),
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
+            &uuid::Uuid::new_v4().simple().to_string(),
+        );
         use std::os::unix::fs::DirBuilderExt;
         let mode = if uid == 0 { 0o700 } else { 0o710 };
         fs::DirBuilder::new().mode(mode).create(&directory)?;
@@ -193,7 +212,7 @@ impl UnixEndpoint {
             let _ = fs::remove_dir(&directory);
             return Err(error);
         }
-        let path = directory.join("worker.sock");
+        let path = directory.join(WORKER_SOCKET);
         let listener = match UnixListener::bind(&path) {
             Ok(v) => v,
             Err(e) => {
@@ -388,7 +407,7 @@ pub fn run_worker(path: &str, parent_pid: u32) -> io::Result<()> {
         ));
     }
     let socket = PathBuf::from(path);
-    if !socket.starts_with(RUN_DIR) {
+    if !is_branded_worker_socket(&socket, Path::new(RUN_DIR), env!("PRODUCT_ID")) {
         return Err(invalid());
     }
     let directory = socket.parent().ok_or_else(invalid)?;
@@ -482,17 +501,17 @@ pub fn run_privileged_worker(path: &str, parent_pid: u32) -> io::Result<()> {
             "privileged worker requires root",
         ));
     }
-    let uid = std::env::var("YOODESK_ENGINE_HELPER_UID")
+    let uid = std::env::var(format!("{}_ENGINE_HELPER_UID", env!("PRODUCT_ID").replace('-', "_")))
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|uid| *uid != 0)
         .ok_or_else(invalid)?;
-    let gid = std::env::var("YOODESK_ENGINE_HELPER_GID")
+    let gid = std::env::var(format!("{}_ENGINE_HELPER_GID", env!("PRODUCT_ID").replace('-', "_")))
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .ok_or_else(invalid)?;
     let socket = PathBuf::from(path);
-    if !socket.starts_with("/run") {
+    if !is_branded_worker_socket(&socket, Path::new(RUN_DIR), env!("PRODUCT_ID")) {
         return Err(invalid());
     }
     let directory = fs::symlink_metadata(socket.parent().ok_or_else(invalid)?)?;
@@ -529,6 +548,17 @@ pub fn run_privileged_worker(path: &str, parent_pid: u32) -> io::Result<()> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    #[test]
+    fn worker_socket_fits_macos_and_does_not_cross_brands() {
+        let run_dir = Path::new("/private/var/run");
+        let product = "a".repeat(32);
+        let nonce = "b".repeat(32);
+        let socket = worker_socket_directory(run_dir, &product, &nonce).join(WORKER_SOCKET);
+        assert!(socket.as_os_str().len() < 104);
+        assert!(is_branded_worker_socket(&socket, run_dir, &product));
+        assert!(!is_branded_worker_socket(&socket, run_dir, "a"));
+        assert!(!is_branded_worker_socket(&socket, run_dir, "other-brand"));
+    }
     #[test]
     #[ignore = "run explicitly as the ordinary graphical user on the Linux VM"]
     fn ordinary_user_cannot_start_privileged_role() {

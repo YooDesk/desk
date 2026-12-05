@@ -22,8 +22,8 @@ from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
 
 root = pathlib.Path(
     os.environ.get(
-        "YOODESK_STABILITY_FIXTURE_DIR",
-        pathlib.Path(runtime) / f"yoodesk-{backend}-test",
+        "DESK_STABILITY_FIXTURE_DIR",
+        pathlib.Path(runtime) / f"desk-{backend}-test",
     )
 )
 root.mkdir(mode=0o700, exist_ok=True)
@@ -42,16 +42,16 @@ def save():
     t.replace(root / "report.json")
 
 
-w = Gtk.Window(title="YooDesk isolated desktop validation")
+w = Gtk.Window(title="Desk isolated desktop validation")
 w.set_default_size(700, 300)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
 w.add(box)
 entry = Gtk.Entry()
-entry.set_placeholder_text("YooDesk test input")
+entry.set_placeholder_text("Desk test input")
 box.pack_start(entry, False, False, 20)
 entry.connect(
     "changed",
-    lambda e: (report.update(entryMatches=e.get_text() == "yoodeskwayland123"), save()),
+    lambda e: (report.update(entryMatches=e.get_text() == "deskwayland123"), save()),
 )
 area = Gtk.Image()
 area.set_size_request(640, 320)
@@ -85,7 +85,7 @@ def heartbeat():
 
 GLib.timeout_add(1000, heartbeat)
 GLib.timeout_add(33, draw)
-button = Gtk.Button(label="YooDesk test click")
+button = Gtk.Button(label="Desk test click")
 box.pack_start(button, True, True, 20)
 button.connect(
     "clicked", lambda b: (report.update(clicks=report["clicks"] + 1), save())
@@ -118,11 +118,11 @@ def poll():
             w.present()
             done(True)
         elif op == "set-text":
-            clipboard.set_text("yoodesk-native-clipboard-中文", -1)
+            clipboard.set_text("desk-native-clipboard-中文", -1)
             done(True)
         elif op == "read-text":
             clipboard.request_text(
-                lambda cb, text, data: done(text == "yoodesk-browser-clipboard-中文"),
+                lambda cb, text, data: done(text == "desk-browser-clipboard-中文"),
                 None,
             )
         elif op == "set-image":

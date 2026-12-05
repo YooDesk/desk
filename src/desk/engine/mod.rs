@@ -3,7 +3,7 @@
 //! 通过 `desk-engine` 子 crate 的 C ABI 复用 RustDesk 端侧能力；该子 crate 有自己的
 //! workspace 与锁文件，因此 RustDesk 的依赖图不会污染本 crate。
 //!
-//! 运行时要求：`yoodesk_desk_engine` 静态库必须已经链接进二进制（见
+//! 运行时要求：`desk_engine` 静态库必须已经链接进二进制（见
 //! `build.rs` 的 `desk-engine` 分支与 `scripts/build_engine.py`）。
 
 #![allow(unsafe_code)]
@@ -281,14 +281,14 @@ fn local_input_available() -> bool {
         return unsafe { yd_engine_macos_input_available() } != 0;
     }
     #[cfg(target_os = "linux")]
-    if std::env::var_os("YOODESK_ENGINE_NAMESPACE").is_some()
+    if std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_"))).is_some()
         && std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland")
     {
         let flags = unsafe { yd_engine_wayland_flags() };
         if flags & 1 != 0 && flags & 2 == 0 {
             return false;
         }
-        return std::env::var("YOODESK_ENGINE_USER_UINPUT").as_deref() == Ok("1")
+        return std::env::var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1")
             || flags & 12 == 12;
     }
     #[cfg(not(target_os = "macos"))]
@@ -411,7 +411,11 @@ impl Backend for EngineBackend {
         }
         if !local_input_available() {
             #[cfg(target_os = "macos")]
-            let message = "请在 Mac 系统设置的辅助功能中允许 YooDesk 控制键鼠。";
+            let message = concat!(
+                "请在 Mac 系统设置的辅助功能中允许 ",
+                env!("PRODUCT_DISPLAY_NAME"),
+                " 控制键鼠。"
+            );
             #[cfg(not(target_os = "macos"))]
             let message = "Wayland input unavailable: uinput access was not granted";
             return Err(ApiError::new(503, codes::DESK_ENGINE, message));
@@ -613,7 +617,13 @@ impl EngineBackend {
             return Err(ApiError::new(
                 403,
                 codes::FORBIDDEN,
-                "请在 Mac 系统设置中允许 YooDesk 录屏，重启 YooDesk 服务后再连接。",
+                concat!(
+                    "请在 Mac 系统设置中允许 ",
+                    env!("PRODUCT_DISPLAY_NAME"),
+                    " 录屏，重启 ",
+                    env!("PRODUCT_DISPLAY_NAME"),
+                    " 服务后再连接。"
+                ),
             ));
         }
         tracing::info!(

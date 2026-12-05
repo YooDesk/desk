@@ -2,7 +2,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MARKER = '        // YooDesk shared subscriber recovery.'
+MARKER = '        // Desk adapter shared subscriber recovery.'
 
 
 def patch(tree: Path) -> None:
@@ -21,7 +21,7 @@ def patch(tree: Path) -> None:
     if changed.count(start) != 1 or changed.count(end) != 1:
         raise RuntimeError('Review shared refresh control region')
     begin, finish = changed.index(start), changed.index(end)
-    changed = changed[:begin] + '''        // YooDesk shared subscriber recovery.
+    changed = changed[:begin] + '''        // Desk adapter shared subscriber recovery.
         // Promotion precedes encoding; each bridge still waits for a real key.
         sp.snapshot(|_| {
             if encoder_warmed_up {
@@ -65,7 +65,7 @@ def patch(tree: Path) -> None:
     // Only VideoToolbox has been seen to need this; other platforms keep refreshing as before.
     !cfg!(target_os = "macos") || unfed || warmed_up || latency_free
 }''', '''fn refresh_allowed(unfed: bool, warmed_up: bool, latency_free: bool) -> bool {
-    yoodesk_video_refresh_gate::allowed(unfed, warmed_up, latency_free)
+    desk_adapter_video_refresh_gate::allowed(unfed, warmed_up, latency_free)
 }''')
     changed = once(changed, '''        // Deferred on macOS only; everywhere else a refresh is always allowed.
         assert_eq!(
@@ -77,7 +77,7 @@ def patch(tree: Path) -> None:
                 )?;''', '''                    &mut frame_controller,
                 )?;
                 encoder_warmed_up |= static_refresh.has_output();''')
-    module = '\nmod yoodesk_video_refresh_gate { include!("../../yoodesk_video_refresh_gate.rs"); }\n'
+    module = '\nmod desk_adapter_video_refresh_gate { include!("../../desk_adapter_video_refresh_gate.rs"); }\n'
     if module not in changed:
         changed += module
     if changed != original:
@@ -113,7 +113,7 @@ def patch(tree: Path) -> None:
         changed = changed.replace(old, new)
     if changed != original:
         path.write_text(changed, encoding='utf-8')
-    helper = tree / 'yoodesk_video_refresh_gate.rs'
+    helper = tree / 'desk_adapter_video_refresh_gate.rs'
     content = (ROOT / 'scripts/video_refresh_gate.rs').read_bytes()
     if not helper.exists() or helper.read_bytes() != content:
         helper.write_bytes(content)

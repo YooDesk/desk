@@ -78,10 +78,10 @@ def patch(source: Path, destination: Path, version: str) -> None:
     lib = destination / "src" / "lib.rs"
     if original_lib.is_file():
         text = original_lib.read_text(encoding="utf-8")
-        if "#![deny(unused)]" in text and "// YooDesk: dead_code" not in text:
+        if "#![deny(unused)]" in text and "#![allow(dead_code)]" not in text:
             text = text.replace(
                 "#![deny(unused)]",
-                "// YooDesk: dead_code in macOS/BSD-only helpers is not an error\n"
+                "// dead_code in macOS/BSD-only helpers is not an error\n"
                 "#![deny(unused)]\n#![allow(dead_code)]",
                 1,
             )

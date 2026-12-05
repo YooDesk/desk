@@ -264,7 +264,7 @@ Gateway完整auth/edgefront/viewerlaunch包测试及相关前端110项（真实�
 
 ### 默认配置的实际 SCTP 恢复时序
 
-新增可选 `YOODESK_SCTP_RECOVERY_DIAGNOSTICS`：只在真实快速重传批次、T3
+新增可选 `SCTP_RECOVERY_DIAGNOSTICS`：只在真实快速重传批次、T3
 超时及消息放弃时记录数值，进程最多4096条，不输出关联/流身份或负载。
 包括UTC、当前RTO、拥塞窗口、在途字节、未确认chunk数/最早创建年龄、待发
 chunk数、SACK/快速重传/T3累计计数。媒体缺口观察同步增加UTC，不改恢复决策。
@@ -355,7 +355,7 @@ NAL12为0。这一轮证明该工作负载的实际效果，不代表多硬件�
 tunnel unavailable而失败；已改为显式等待生产attachViewer，并记录HTTP状态/
 类型，不将该轮当作产品拒绝证据。邀请token只在内存/请求体，不写入报告。
 
-新增 `YOODESK_MEDIA_INVALID_BIND=nonce|peer|flow|replay` 对实际已绑定的
+新增 `DESK_ACCEPTANCE_MEDIA_INVALID_BIND=nonce|peer|flow|replay` 对实际已绑定的
 媒体Peer发送合法线格式、但指定绑定错误的控制消息。四轮均通过：
 
 | 模式 | 运行目录后缀 | Native实际拒绝原因 |
@@ -464,7 +464,7 @@ piece数；SEI等非VCL不能被误计为可丢弃图片。IDR的参考标志为
 封装歧义仍不分类。这些统计不改变帧类别、载体或编码数据，也不验证完整slice
 语法。新增回归覆盖混合VCL、非VCL及无效IDR，主机111项通过。
 
-新增默认关闭的实验 `YOODESK_NVENC_NONREF_P=1`，只为FFmpeg h264_nvenc
+新增默认关闭的实验 `DESK_ENGINE_NVENC_NONREF_P=1`，只为FFmpeg h264_nvenc
 设置现有nonref_p选项；设置失败明确返回初始化错误，H.264 NVENC调用方不再
 忽略rate-control配置错误。没有将此实验列为已交付的丢帧优化。
 
@@ -497,7 +497,7 @@ D3D11查询会话，不编码图片。最初“只有一张NVIDIA适配器”的
 ### 原生逐帧参考实验：真实非参考P与解码跳帧对照
 
 新增可复现 `scripts/patch_nvenc_reference.py`，默认不启用、不改变FFmpeg优先
-策略。显式 `YOODESK_NVENC_REFERENCE_MODE=native|manual` 才探测/选择原生NVENC：
+策略。显式 `DESK_ENGINE_NVENC_REFERENCE_MODE=native|manual` 才探测/选择原生NVENC：
 前者为原生基线，后者enablePTD=0、首帧IDR、随后交替提交参考/非参考P，单参考
 DPB。实际传入NV_ENC_PIC_PARAMS（上游原有代码创建timestamp但未传给EncodeFrame）。
 未向SDK12.1已标为reserved3的旧frameNumSyntax槽写值；不依据过时说明填保留位。

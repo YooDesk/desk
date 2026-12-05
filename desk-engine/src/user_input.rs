@@ -9,7 +9,7 @@ static SERVICE: OnceLock<Mutex<std::process::Child>> = OnceLock::new();
 static PORTAL_INPUT: OnceLock<()> = OnceLock::new();
 /// 用户服务线程只在需要uinput的会话启动，不要求DRM helper存在。
 pub(crate) fn start_user_input() -> Result<(), String> {
-    if std::env::var("YOODESK_ENGINE_USER_UINPUT").as_deref() != Ok("1") {
+    if std::env::var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_"))).as_deref() != Ok("1") {
         return Ok(());
     }
     if unsafe { hbb_common::libc::geteuid() } == 0 {
@@ -40,14 +40,14 @@ pub(crate) fn start_user_input() -> Result<(), String> {
 #[no_mangle]
 pub extern "C" fn yd_engine_linux_user_input_service() -> i32 {
     if unsafe { hbb_common::libc::geteuid() } == 0
-        || std::env::var("YOODESK_ENGINE_USER_UINPUT").as_deref() != Ok("1")
+        || std::env::var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_"))).as_deref() != Ok("1")
         || super::configure_namespace().is_err()
     {
         return crate::YD_ERR_STATE;
     }
     // The package's uaccess rule covers only this product's synthetic keyboard.
     std::env::set_var(
-        "YOODESK_ENGINE_KEYBOARD_NAME",
+        format!("{}_ENGINE_KEYBOARD_NAME", env!("PRODUCT_ID").replace('-', "_")),
         format!("{}DeskEngine Keyboard", env!("PRODUCT_ID")),
     );
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
@@ -115,7 +115,7 @@ pub(crate) fn refresh_user_input(displays: &[scrap::Display]) -> Result<(), Stri
 
 /// 使用授权元数据或真实Display几何更新输入，不为查询输入范围重复打开捕获管线。
 pub(crate) fn refresh_geometry(displays: &[[i32; 4]]) -> Result<(), String> {
-    if std::env::var("YOODESK_ENGINE_USER_UINPUT").as_deref() != Ok("1") {
+    if std::env::var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_"))).as_deref() != Ok("1") {
         // 无设备授权时，只有RemoteDesktop明确授予键鼠才安装上游公开Portal输入适配。
         if crate::wayland_portal::flags() & 15 == 15 && PORTAL_INPUT.get().is_none() {
             let _io = crate::wayland_portal::IO
@@ -145,7 +145,7 @@ pub(crate) fn refresh_geometry(displays: &[[i32; 4]]) -> Result<(), String> {
 
 /// DRM与Portal共享同一真实布局应用入口，不为DRM重新建立Portal捕获会话。
 pub(crate) fn refresh_rect(rect: (i32, i32, i32, i32)) -> Result<(), String> {
-    if std::env::var("YOODESK_ENGINE_USER_UINPUT").as_deref() != Ok("1") {
+    if std::env::var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_"))).as_deref() != Ok("1") {
         return Ok(());
     }
     if rect.0 >= rect.1 || rect.2 >= rect.3 {

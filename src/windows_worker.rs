@@ -254,7 +254,7 @@ impl PipeEndpoint {
             ));
         }
         let name = format!(
-            "\\\\.\\pipe\\yoodesk-desktop-{}-{}",
+            concat!("\\\\.\\pipe\\", env!("PRODUCT_ID"), "-desktop-{}-{}"),
             unsafe { GetCurrentProcessId() },
             uuid::Uuid::new_v4()
         );
@@ -431,7 +431,7 @@ impl PipeTransport {
 
 /// 仅由CLI worker分支调用：验证服务父，执行原生桌面操作；永不启动HTTP。
 pub fn run_worker(pipe: &str, parent_pid: u32) -> io::Result<()> {
-    if !pipe.starts_with("\\\\.\\pipe\\yoodesk-desktop-")
+    if !pipe.starts_with(concat!("\\\\.\\pipe\\", env!("PRODUCT_ID"), "-desktop-"))
         || !is_system(unsafe { GetCurrentProcessId() })?
         || !is_system(parent_pid)?
     {
@@ -518,7 +518,7 @@ mod tests {
     #[test]
     fn connected_pipe_with_stalled_peer_hits_request_deadline() {
         // Test the production transport on a local pipe without the SYSTEM-only broker handshake.
-        let name = format!(r"\\.\pipe\yoodesk-deadline-test-{}", uuid::Uuid::new_v4());
+        let name = format!(r"\\.\pipe\desk-deadline-test-{}", uuid::Uuid::new_v4());
         let handle = unsafe {
             CreateNamedPipeW(
                 wide(&name).as_ptr(),

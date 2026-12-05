@@ -41,7 +41,7 @@ def prepare():
                 if text.count(anchor) != 1:
                     raise RuntimeError("Pinned arboard image module changed")
                 bridge = '''
-    mod yoodesk_native_bitmap { include!("windows_native_bitmap.rs"); }
+    mod native_bitmap { include!("windows_native_bitmap.rs"); }
 
     pub(super) fn read_clipboard_dibv5(dibv5: &[u8]) -> Result<ImageData<'static>, Error> {
         if dibv5.len() >= size_of::<BITMAPV5HEADER>() {
@@ -52,7 +52,7 @@ def prepare():
             if header.bV5AlphaMask == 0 && matches!(header.bV5Compression, BI_RGB | BI_BITFIELDS) {
                 let bitmap = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardData(2) };
                 if bitmap != 0 {
-                    return yoodesk_native_bitmap::read(bitmap as _, header.bV5Width, header.bV5Height);
+                    return native_bitmap::read(bitmap as _, header.bV5Width, header.bV5Height);
                 }
             }
         }

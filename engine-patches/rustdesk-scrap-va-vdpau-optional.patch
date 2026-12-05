@@ -7,7 +7,7 @@ diff --git a/libs/scrap/build.rs b/libs/scrap/build.rs
      } else if target_os == "linux" {
 -        let mut v = ["va", "va-drm", "va-x11", "vdpau", "X11", "stdc++"].to_vec();
 +        // VA-API and VDPAU are hardware decode stacks that distros ship only
-+        // for GPUs present on the machine. Some YooDesk cross targets
++        // for GPUs present on the machine. Some cross targets
 +        // (Loongson 2K mips64el) have no such stack at all, so link them
 +        // only when the linker can find them.
 +        let mut v = ["X11", "stdc++"].to_vec();

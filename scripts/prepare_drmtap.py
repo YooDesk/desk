@@ -17,7 +17,7 @@ REVISION = "5936a7a88b94aa43516a3dd0eb509d2383f31e2d"
 
 def prepare(tree: Path, destination: Path) -> Path:
     """构建并验证固定版本、带 EGL 且禁用特权 helper 的共享库。"""
-    if configured := os.environ.get("YOODESK_PREBUILT_DRMTAP_DIR"):
+    if configured := os.environ.get("DESK_PREBUILT_DRMTAP_DIR"):
         prebuilt = Path(configured)
         manifest = json.loads((prebuilt / "libdrmtap.manifest.json").read_text(encoding="utf-8"))
         if manifest["revision"] != REVISION or manifest["helper"] or not manifest["egl"]:
@@ -46,16 +46,16 @@ def prepare(tree: Path, destination: Path) -> Path:
     # (and would not pick up a changed cross file).
     command = ["meson", "setup", str(build), str(source), "--buildtype=release",
                "-Dhelper=disabled", "--wipe"]
-    # Cross builds pass a meson cross file through YOODESK_MESON_CROSS_FILE:
+    # Cross builds pass a meson cross file through DESK_MESON_CROSS_FILE:
     # meson must not execute target binaries during its compiler probes.
-    cross_file = os.environ.get("YOODESK_MESON_CROSS_FILE")
+    cross_file = os.environ.get("DESK_MESON_CROSS_FILE")
     if cross_file:
         command += ["--cross-file", cross_file]
     subprocess.run(command, check=True)
     subprocess.run(["meson", "compile", "-C", str(build), "drmtap:shared_library",
                     "drmtap:static_library"], check=True)
     # Meson strips the build RUNPATH when installing the library into a staging root.
-    with TemporaryDirectory(prefix="yoodesk-drmtap-") as temporary:
+    with TemporaryDirectory(prefix="desk-drmtap-") as temporary:
         subprocess.run(["meson", "install", "-C", str(build), "--no-rebuild",
                         "--destdir", temporary], check=True)
         libraries = [path for path in Path(temporary).rglob("libdrmtap.so.0.*")
@@ -94,7 +94,7 @@ def patch_loader(tree: Path) -> None:
     loader = tree / "libs" / "scrap" / "src" / "common" / "drmtap_dl.rs"
     content = loader.read_text(encoding="utf-8")
     old = 'const INSTALLED: &str = "/usr/lib/rustdesk/libdrmtap.so.0";'
-    new = 'const INSTALLED: &str = match option_env!("YOODESK_DRMTAP_PATH") { Some(path) => path, None => "/usr/lib/yoodesk/libdrmtap.so.0" };'
+    new = 'const INSTALLED: &str = concat!("/usr/lib/", env!("DESK_ENGINE_PRODUCT_ID"), "/libdrmtap.so.0");'
     if new not in content:
         if old not in content:
             raise RuntimeError("RustDesk DRM loader contract changed; review the absolute-path adapter")
@@ -102,17 +102,17 @@ def patch_loader(tree: Path) -> None:
     # 本产品 root helper 不需要上游通用服务的跨用户可连接权限；保留其 peercred
     # 授权，额外在 bind 时就使用 0710/0600，避免随后 chmod 的启动竞态。
     adaptations = [
-        ("src/server/wayland.rs", 'pub(super) async fn ensure_inited() -> ResultType<()> {', 'pub(super) async fn ensure_inited() -> ResultType<()> {\n    #[cfg(feature = "drm")]\n    if std::env::var_os("YOODESK_ENGINE_NAMESPACE").is_some() && std::env::var("YOODESK_ENGINE_DRM_ENABLED").as_deref() == Ok("1") {\n        update_uinput_resolution().await;\n        return Ok(());\n    }'),
-        ("src/server/wayland.rs", 'pub(super) async fn check_init() -> ResultType<()> {', 'pub(super) async fn check_init() -> ResultType<()> {\n    if std::env::var_os("YOODESK_ENGINE_NAMESPACE").is_some() && std::env::var("YOODESK_ENGINE_DRM_ENABLED").as_deref() == Ok("1") {\n        bail!("DRM capture unavailable; Portal fallback is disabled for this worker");\n    }'),
-        ("src/server/wayland.rs", 'pub(super) fn get_capturer_for_display(\n    display_idx: usize,\n) -> ResultType<super::video_service::CapturerInfo> {', 'pub(super) fn get_capturer_for_display(\n    display_idx: usize,\n) -> ResultType<super::video_service::CapturerInfo> {\n    #[cfg(feature = "drm")]\n    if std::env::var_os("YOODESK_ENGINE_NAMESPACE").is_some() && std::env::var("YOODESK_ENGINE_DRM_ENABLED").as_deref() == Ok("1") {\n        return super::drm_capturer::get_capturer_info(display_idx);\n    }'),
-        ("src/server.rs", 'pub(crate) mod drm_capturer;', 'pub(crate) mod drm_capturer;\n\n#[cfg(all(target_os = "linux", feature = "drm"))]\npub fn yoodesk_drm_display_infos() -> Option<Vec<base::message_proto::DisplayInfo>> {\n    if drm_capturer::is_available() { drm_capturer::get_display_infos() } else { None }\n}'),
-        ("src/common.rs", 'static ref IS_SERVER: bool = std::env::args().nth(1) == Some("--server".to_owned());', 'static ref IS_SERVER: bool = std::env::args().nth(1) == Some("--server".to_owned()) || (std::env::args().nth(1).as_deref() == Some("--rustdesk-worker") && std::env::var_os("YOODESK_ENGINE_NAMESPACE").is_some());'),
-        ("libs/hbb_common/src/config.rs", 'pub fn is_service_ipc_postfix(postfix: &str) -> bool {', 'pub fn is_service_ipc_postfix(postfix: &str) -> bool {\n    if std::env::var("YOODESK_ENGINE_USER_UINPUT").as_deref() == Ok("1") && postfix.starts_with("_uinput_") { return false; }'),
-        ("src/server/drm_capturer.rs", 'pub(crate) fn is_available_cached() -> bool {', 'pub(crate) fn is_available_cached() -> bool {\n    if std::env::var_os("YOODESK_ENGINE_NAMESPACE").is_some() && std::env::var("YOODESK_ENGINE_DRM_ENABLED").as_deref() != Ok("1") { return false; }'),
-        ("src/server/drm_capturer.rs", 'pub(crate) fn is_available() -> bool {', 'pub(crate) fn is_available() -> bool {\n    if std::env::var_os("YOODESK_ENGINE_NAMESPACE").is_some() && std::env::var("YOODESK_ENGINE_DRM_ENABLED").as_deref() != Ok("1") { return false; }'),
-        ("src/ipc/fs.rs", "if config::is_service_ipc_postfix(postfix) {\n        0o0711", "if config::is_service_ipc_postfix(postfix) {\n        if std::env::var_os(\"YOODESK_ENGINE_HELPER_UID\").is_some() { return 0o0710; }\n        0o0711"),
-        ("src/ipc.rs", "let socket_mode = if config::is_service_ipc_postfix(postfix) {\n                    0o0666", "let socket_mode = if config::is_service_ipc_postfix(postfix) {\n                    if std::env::var_os(\"YOODESK_ENGINE_HELPER_UID\").is_some() { 0o0600 } else { 0o0666 }"),
-        ("src/ipc/drm.rs", "std::fs::Permissions::from_mode(0o666)", "std::fs::Permissions::from_mode(if std::env::var_os(\"YOODESK_ENGINE_HELPER_UID\").is_some() { 0o600 } else { 0o666 })"),
+        ("src/server/wayland.rs", 'pub(super) async fn ensure_inited() -> ResultType<()> {', 'pub(super) async fn ensure_inited() -> ResultType<()> {\n    #[cfg(feature = "drm")]\n    if std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).is_some() && std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).as_deref() == Ok("1") {\n        update_uinput_resolution().await;\n        return Ok(());\n    }'),
+        ("src/server/wayland.rs", 'pub(super) async fn check_init() -> ResultType<()> {', 'pub(super) async fn check_init() -> ResultType<()> {\n    if std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).is_some() && std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).as_deref() == Ok("1") {\n        bail!("DRM capture unavailable; Portal fallback is disabled for this worker");\n    }'),
+        ("src/server/wayland.rs", 'pub(super) fn get_capturer_for_display(\n    display_idx: usize,\n) -> ResultType<super::video_service::CapturerInfo> {', 'pub(super) fn get_capturer_for_display(\n    display_idx: usize,\n) -> ResultType<super::video_service::CapturerInfo> {\n    #[cfg(feature = "drm")]\n    if std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).is_some() && std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).as_deref() == Ok("1") {\n        return super::drm_capturer::get_capturer_info(display_idx);\n    }'),
+        ("src/server.rs", 'pub(crate) mod drm_capturer;', 'pub(crate) mod drm_capturer;\n\n#[cfg(all(target_os = "linux", feature = "drm"))]\npub fn desk_adapter_drm_display_infos() -> Option<Vec<base::message_proto::DisplayInfo>> {\n    if drm_capturer::is_available() { drm_capturer::get_display_infos() } else { None }\n}'),
+        ("src/common.rs", 'static ref IS_SERVER: bool = std::env::args().nth(1) == Some("--server".to_owned());', 'static ref IS_SERVER: bool = std::env::args().nth(1) == Some("--server".to_owned()) || (std::env::args().nth(1).as_deref() == Some("--rustdesk-worker") && std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).is_some());'),
+        ("libs/hbb_common/src/config.rs", 'pub fn is_service_ipc_postfix(postfix: &str) -> bool {', 'pub fn is_service_ipc_postfix(postfix: &str) -> bool {\n    if std::env::var(format!("{}_ENGINE_USER_UINPUT", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).as_deref() == Ok("1") && postfix.starts_with("_uinput_") { return false; }'),
+        ("src/server/drm_capturer.rs", 'pub(crate) fn is_available_cached() -> bool {', 'pub(crate) fn is_available_cached() -> bool {\n    if std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).is_some() && std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).as_deref() != Ok("1") { return false; }'),
+        ("src/server/drm_capturer.rs", 'pub(crate) fn is_available() -> bool {', 'pub(crate) fn is_available() -> bool {\n    if std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).is_some() && std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("DESK_ENGINE_PRODUCT_ID").replace(\'-\', "_"))).as_deref() != Ok("1") { return false; }'),
+        ("src/ipc/fs.rs", "if config::is_service_ipc_postfix(postfix) {\n        0o0711", "if config::is_service_ipc_postfix(postfix) {\n        if std::env::var_os(format!(\"{}_ENGINE_HELPER_UID\", env!(\"DESK_ENGINE_PRODUCT_ID\").replace('-', \"_\"))).is_some() { return 0o0710; }\n        0o0711"),
+        ("src/ipc.rs", "let socket_mode = if config::is_service_ipc_postfix(postfix) {\n                    0o0666", "let socket_mode = if config::is_service_ipc_postfix(postfix) {\n                    if std::env::var_os(format!(\"{}_ENGINE_HELPER_UID\", env!(\"DESK_ENGINE_PRODUCT_ID\").replace('-', \"_\"))).is_some() { 0o0600 } else { 0o0666 }"),
+        ("src/ipc/drm.rs", "std::fs::Permissions::from_mode(0o666)", "std::fs::Permissions::from_mode(if std::env::var_os(format!(\"{}_ENGINE_HELPER_UID\", env!(\"DESK_ENGINE_PRODUCT_ID\").replace('-', \"_\"))).is_some() { 0o600 } else { 0o666 })"),
     ]
     for relative, before, after in adaptations:
         path = tree / relative

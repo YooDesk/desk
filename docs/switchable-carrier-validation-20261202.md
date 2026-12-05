@@ -7,7 +7,7 @@
 默认 Desk 使用 `carrier-lanes.switch.v1`：先绑定 WSS，业务可以立即取首帧；后台探测 STUN，失败再按授权尝试 TURN。交互和文件各自保留 YCR1/yamux 逻辑会话，切换载体不重放 HTTP 写操作、不重建桌面业务。专用媒体沿用既有 v2 依赖和重置协议。
 
 ```js
-const transport = await window.__yoodeskTransportReady;
+const transport = await window[document.documentElement.dataset.productId + '-transport-ready'];
 await transport.background;
 await transport.switchTransport('websocket'); // 也接受 ws / wss
 await transport.switchTransport('stun');

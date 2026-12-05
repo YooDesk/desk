@@ -44,7 +44,7 @@ fn callbacks(error: &'static str, deadline: Duration) -> Option<Duration> {
 
 #[test]
 fn planned_switch_is_prompt_but_real_failures_keep_backoff() {
-    std::env::set_var("YOODESK_EMBEDDED_ENGINE", "1");
+    std::env::set_var("DESK_EMBEDDED_ENGINE", "1");
     let planned = callbacks("SWITCH", Duration::from_millis(900));
     assert!(
         planned.is_some(),

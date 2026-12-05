@@ -27,7 +27,7 @@ static DESKTOP_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new
 
 fn media_v2_negotiation_enabled() -> bool {
     cfg!(feature = "desk-engine") &&
-        std::env::var("YOODESK_MEDIA_V2").as_deref() != Ok("0")
+        std::env::var(format!("{}_MEDIA_V2", env!("PRODUCT_ID").replace('-', "_"))).as_deref() != Ok("0")
 }
 
 // Keep cleanup admissible even when ordinary desktop requests fill their budget.

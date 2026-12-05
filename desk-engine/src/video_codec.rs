@@ -7,7 +7,7 @@ pub fn initialize() {
     // the same load-aware policy as the standalone engine.
     #[cfg(windows)]
     base::platform::windows::start_cpu_performance_monitor();
-    let software_only = std::env::var("YOODESK_VIDEO_ENCODER").as_deref() == Ok("software");
+    let software_only = std::env::var("DESK_VIDEO_ENCODER").as_deref() == Ok("software");
     let detected = if software_only {
         HwCodecConfig::default()
     } else {
@@ -88,14 +88,14 @@ mod tests {
             }
         }
         impl Drop for Decoder {fn drop(&mut self){unsafe {aom_codec_destroy(&mut self.0);}}}
-        let output=std::path::PathBuf::from(std::env::var_os("YOODESK_AV1_REFERENCE_REPORT").expect("explicit synthetic report required"));
+        let output=std::path::PathBuf::from(std::env::var_os("DESK_TEST_AV1_REFERENCE_REPORT").expect("explicit synthetic report required"));
         assert!(!output.exists(),"preserve prior evidence");
-        let metrics_mode=std::env::var_os("YOODESK_AV1_REFERENCE_METRICS").is_some();
-        let (width,height)=match std::env::var("YOODESK_AV1_REFERENCE_SIZE").as_deref() {
+        let metrics_mode=std::env::var_os("DESK_TEST_AV1_REFERENCE_METRICS").is_some();
+        let (width,height)=match std::env::var("DESK_TEST_AV1_REFERENCE_SIZE").as_deref() {
             Ok("1280x720")=>(1280usize,720usize),Ok("2560x1440")=>(2560,1440),
             Err(_)|Ok("128x128")=>(128,128),_=>panic!("unsupported synthetic size"),
         };
-        let quality=std::env::var("YOODESK_AV1_REFERENCE_QUALITY").unwrap_or_else(|_|"1".into()).parse::<f32>().unwrap();
+        let quality=std::env::var("DESK_TEST_AV1_REFERENCE_QUALITY").unwrap_or_else(|_|"1".into()).parse::<f32>().unwrap();
         assert!(quality.is_finite() && (1.0..=8.0).contains(&quality));
         if metrics_mode {
             log::set_logger(&THREAD_LOGGER).expect("metrics require a dedicated test process");
@@ -110,15 +110,15 @@ mod tests {
             }
             assert!(base::platform::windows::cpu_uage_one_minute().is_some());
         }
-        let fixture_directory=std::env::var_os("YOODESK_AV1_REFERENCE_FIXTURE_DIR").map(std::path::PathBuf::from);
+        let fixture_directory=std::env::var_os("DESK_TEST_AV1_REFERENCE_FIXTURE_DIR").map(std::path::PathBuf::from);
         if let Some(directory)=&fixture_directory {
             assert!(!directory.exists(),"preserve prior synthetic fixtures");
             std::fs::create_dir_all(directory).unwrap();
         }
-        let nonreference_requested=std::env::var_os("YOODESK_AV1_REFERENCE_NONREFERENCE").is_some();
-        let shared_schedule=std::env::var_os("YOODESK_AV1_REFERENCE_SHARED_SCHEDULE").is_some();
+        let nonreference_requested=std::env::var_os("DESK_TEST_AV1_REFERENCE_NONREFERENCE").is_some();
+        let shared_schedule=std::env::var_os("DESK_TEST_AV1_REFERENCE_SHARED_SCHEDULE").is_some();
         assert!(!shared_schedule||nonreference_requested);
-        let mut encoder=librustdesk::video_service::YoodeskReferenceEncoder::new(Encoder::new(EncoderCfg::AOM(AomEncoderConfig {
+        let mut encoder=librustdesk::video_service::DeskReferenceEncoder::new(Encoder::new(EncoderCfg::AOM(AomEncoderConfig {
             width:width as _,height:height as _,quality,keyframe_interval:None,
         }),false).unwrap(),shared_schedule).unwrap();
         let actual_encoder_threads=THREAD_CHOICE.load(std::sync::atomic::Ordering::Relaxed);
@@ -128,10 +128,10 @@ mod tests {
         let layout=encoder.yuvfmt();
         let mut pixels=vec![128u8;layout.stride.iter().sum::<usize>()*layout.h];
         let mut full=Decoder::new();let mut omitted=Decoder::new();let mut rows=Vec::new();
-        let refresh_index=std::env::var_os("YOODESK_AV1_REFERENCE_REQUEST_IDR").map(|_|24usize);
-        let long_sequence=std::env::var_os("YOODESK_AV1_REFERENCE_LONG_SEQUENCE").is_some();
+        let refresh_index=std::env::var_os("DESK_TEST_AV1_REFERENCE_REQUEST_IDR").map(|_|24usize);
+        let long_sequence=std::env::var_os("DESK_TEST_AV1_REFERENCE_LONG_SEQUENCE").is_some();
         assert!(!long_sequence||nonreference_requested);
-        let metric_frames=std::env::var("YOODESK_AV1_REFERENCE_METRIC_FRAMES").ok();
+        let metric_frames=std::env::var("DESK_TEST_AV1_REFERENCE_METRIC_FRAMES").ok();
         let requested_frames=metric_frames.as_deref().unwrap_or("40").parse::<usize>().unwrap();
         assert!(matches!(requested_frames,40|600)&& (metric_frames.is_none()||metrics_mode),
             "explicit metric frame count requires metrics mode and 40 or 600 frames");
@@ -253,11 +253,11 @@ mod tests {
     #[ignore = "explicit synthetic AV1 throughput diagnosis; not desktop FPS acceptance"]
     fn synthetic_av1_wrapper_throughput() {
         use std::time::Instant;
-        let output=std::path::PathBuf::from(std::env::var_os("YOODESK_AV1_THROUGHPUT_REPORT")
+        let output=std::path::PathBuf::from(std::env::var_os("DESK_TEST_AV1_THROUGHPUT_REPORT")
             .expect("explicit synthetic report path required"));
         assert!(!output.exists(),"preserve prior benchmark evidence");
         if let Some(parent)=output.parent() {std::fs::create_dir_all(parent).unwrap();}
-        let monitor_requested = std::env::var_os("YOODESK_AV1_THROUGHPUT_CPU_MONITOR").is_some();
+        let monitor_requested = std::env::var_os("DESK_TEST_AV1_THROUGHPUT_CPU_MONITOR").is_some();
         let monitor_started = Instant::now();
         #[cfg(windows)]
         if monitor_requested {
@@ -406,7 +406,7 @@ mod tests {
             let encoder=Encoder::new(EncoderCfg::AOM(scrap::aom::AomEncoderConfig {
                 width:64,height:64,quality:1.0,keyframe_interval:None,
             }),false).unwrap();
-            let mut encoder=librustdesk::video_service::YoodeskReferenceEncoder::new(encoder,requested).unwrap();
+            let mut encoder=librustdesk::video_service::DeskReferenceEncoder::new(encoder,requested).unwrap();
             let layout=encoder.yuvfmt();
             let pixels=vec![128u8;layout.stride.iter().sum::<usize>()*layout.h];
             let mut required=None;
@@ -414,7 +414,7 @@ mod tests {
                 if index==2 {assert!(encoder.encode_to_message(scrap::EncodeInput::YUV(&[]),index*10).is_err());}
                 if index==8 {assert!(encoder.codec.request_idr().unwrap());}
                 let video=if index%2==0 {
-                    librustdesk::video_service::YoodeskSharedInput::encode_input(&mut encoder,scrap::EncodeInput::YUV(&pixels),index*10).unwrap()
+                    librustdesk::video_service::DeskSharedInput::encode_input(&mut encoder,scrap::EncodeInput::YUV(&pixels),index*10).unwrap()
                 }else{encoder.encode_to_message(scrap::EncodeInput::YUV(&pixels),index*10).unwrap()};
                 let info=encoder.codec.output_reference(index*10);
                 if requested {
@@ -425,9 +425,9 @@ mod tests {
                     if !info.disposable {required=Some(index*10);}
                 }else{assert!(info.is_none());}
                 let mut message=base::message_proto::Message::new();message.set_video_frame(video);
-                let shared=librustdesk::video_service::yoodesk_video_reference_message(message,&encoder);
-                assert_eq!(librustdesk::video_service::yoodesk_video_reference_metadata(&shared,index*10),info);
-                assert_eq!(librustdesk::video_service::yoodesk_video_reference_metadata(&shared.clone(),index*10),info);
+                let shared=librustdesk::video_service::desk_adapter_video_reference_message(message,&encoder);
+                assert_eq!(librustdesk::video_service::desk_adapter_video_reference_metadata(&shared,index*10),info);
+                assert_eq!(librustdesk::video_service::desk_adapter_video_reference_metadata(&shared.clone(),index*10),info);
             }
         }
     }
@@ -437,7 +437,7 @@ mod tests {
         let encoder=Encoder::new(EncoderCfg::VPX(scrap::vpxcodec::VpxEncoderConfig {
             width:64,height:64,quality:1.0,codec:scrap::vpxcodec::VpxVideoCodecId::VP9,keyframe_interval:None,
         }),false).unwrap();
-        let mut encoder=librustdesk::video_service::YoodeskReferenceEncoder::new(encoder,true).unwrap();
+        let mut encoder=librustdesk::video_service::DeskReferenceEncoder::new(encoder,true).unwrap();
         let layout=encoder.yuvfmt();let pixels=vec![128u8;layout.stride.iter().sum::<usize>()*layout.h];
         for index in 0..6 {
             encoder.encode_to_message(scrap::EncodeInput::YUV(&pixels),index*10).unwrap();
@@ -459,19 +459,19 @@ mod tests {
                 let video=encoder.encode_to_message(scrap::EncodeInput::YUV(&pixels),index*10).unwrap();
                 let expected=encoder.codec.output_reference(index*10);
                 let mut message=base::message_proto::Message::new();message.set_video_frame(video.clone());
-                let shared=librustdesk::video_service::yoodesk_video_reference_message(message,&encoder);
-                assert_eq!(librustdesk::video_service::yoodesk_video_reference_metadata(&shared,index*10),expected);
-                assert_eq!(librustdesk::video_service::yoodesk_video_reference_metadata(&shared.clone(),index*10),expected);
+                let shared=librustdesk::video_service::desk_adapter_video_reference_message(message,&encoder);
+                assert_eq!(librustdesk::video_service::desk_adapter_video_reference_metadata(&shared,index*10),expected);
+                assert_eq!(librustdesk::video_service::desk_adapter_video_reference_metadata(&shared.clone(),index*10),expected);
                 let unrelated=std::sync::Arc::new((*shared).clone());
-                assert!(librustdesk::video_service::yoodesk_video_reference_metadata(&unrelated,index*10).is_none());
-                assert!(librustdesk::video_service::yoodesk_video_reference_metadata(&shared,index*10+1).is_none());
+                assert!(librustdesk::video_service::desk_adapter_video_reference_metadata(&unrelated,index*10).is_none());
+                assert!(librustdesk::video_service::desk_adapter_video_reference_metadata(&shared,index*10+1).is_none());
                 assert_eq!(std::sync::Arc::strong_count(&shared),1,"sidecar must not retain video payload");
                 let mut altered=video;
                 let Some(base::message_proto::video_frame::Union::Av1s(frames))=&mut altered.union else {panic!("expected AV1");};
                 frames.frames[0].key=!frames.frames[0].key;
                 let mut invalid=base::message_proto::Message::new();invalid.set_video_frame(altered);
-                let invalid=librustdesk::video_service::yoodesk_video_reference_message(invalid,&encoder);
-                assert!(librustdesk::video_service::yoodesk_video_reference_metadata(&invalid,index*10).is_none());
+                let invalid=librustdesk::video_service::desk_adapter_video_reference_message(invalid,&encoder);
+                assert!(librustdesk::video_service::desk_adapter_video_reference_metadata(&invalid,index*10).is_none());
             }
         }
     }
@@ -480,7 +480,7 @@ mod tests {
     #[ignore = "synthetic codec artifacts require an explicit output directory"]
     fn export_synthetic_native_codecs_for_browser() {
         use protobuf::Message as _;
-        let output=std::path::PathBuf::from(std::env::var_os("YOODESK_SYNTHETIC_CODEC_OUTPUT").expect("output directory required"));
+        let output=std::path::PathBuf::from(std::env::var_os("DESK_TEST_SYNTHETIC_CODEC_OUTPUT").expect("output directory required"));
         std::fs::create_dir_all(&output).unwrap();
         let mut manifest=Vec::new();
         let configurations=[
@@ -578,8 +578,8 @@ mod tests {
             fn drop(&mut self) { *hbb_common::config::APP_NAME.write().unwrap() = self.0.clone(); }
         }
         let _restore = RestoreName(hbb_common::config::APP_NAME.read().unwrap().clone());
-        *hbb_common::config::APP_NAME.write().unwrap() = format!("YooDeskCodecTest-{}", std::process::id());
-        std::env::set_var("YOODESK_EMBEDDED_ENGINE", "1");
+        *hbb_common::config::APP_NAME.write().unwrap() = format!("DeskCodecTest-{}", std::process::id());
+        std::env::set_var("DESK_EMBEDDED_ENGINE", "1");
         let hardware = CodecInfo { name: "h264_nonexistent_nvenc".into(), priority: Priority::Best as i32, ..Default::default() };
         let config = HwCodecConfig { ram_encode: vec![hardware], ..Default::default() };
         HwCodecConfig::set(serde_json::to_string(&config).unwrap());

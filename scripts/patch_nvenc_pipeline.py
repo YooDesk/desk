@@ -14,10 +14,10 @@ def patch_nvenc_pipeline(tree: Path) -> None:
             raise RuntimeError("Review NVENC frame-pool adapter: " + old[:70])
         text = text.replace(old, new, 1)
 
-    text = '#include "yoodesk_nvenc_input_pool.h"\n' + text
+    text = '#include "desk_adapter_nvenc_input_pool.h"\n' + text
     replace('  bool has_frame_ = false;', '''  bool has_frame_ = false;
   bool pipelined_ = false;
-  YooDeskNvencInputPool input_pool_;''')
+  DeskNvencInputPool input_pool_;''')
     replace('    util_encode::set_others(c_->priv_data, encoder_->name_);', '''    util_encode::set_others(c_->priv_data, encoder_->name_);
     pipelined_ = encoder_->driver_ == EncoderDriver::NVENC && dataFormat_ == H264 && framerate_ > 60;
     // FFmpeg delay=2 retains one pending input (delay=1 is still synchronous).
@@ -68,5 +68,5 @@ def patch_nvenc_pipeline(tree: Path) -> None:
     replace('    return encoded ? 0 : -1;', '''    // An accepted input can legitimately precede its output by one frame.
     return encoded || (pipelined_ && ret == AVERROR(EAGAIN)) ? 0 : -1;''')
     source.write_text(text, encoding="utf-8")
-    (source.parent / "yoodesk_nvenc_input_pool.h").write_bytes(
+    (source.parent / "desk_adapter_nvenc_input_pool.h").write_bytes(
         (ROOT / "engine-patches/nvenc_input_pool.h").read_bytes())

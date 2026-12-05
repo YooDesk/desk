@@ -41,7 +41,7 @@ python scripts/video_network_calibrate.py --output artifacts/network-calibration
 
 ## 指标
 
-设置 `YOODESK_VIDEO_METRICS=1` 后，原生桥接每秒输出一条
+设置 `DESK_VIDEO_METRICS=1` 后，原生桥接每秒输出一条
 `Desk video metrics: { ... }`：
 
 - `atMs`、`conn`：本机时间及会话内数字编号，不包含凭据或画面。
@@ -59,7 +59,7 @@ P2 另提供 `windowBudgetBytes`（64 KiB–4 MiB 的普通字节软预算）、
 解码器保守保留深度及单张大关键帧可能超过软预算，不能把 4 MiB 误称为
 所有情况下的硬上限。等待上游额度时不丢弃已经编码的正常参考帧。
 
-浏览器的 `window.__yoodeskDesk.decodeOutputGaps` 记录最近至多 256 个解码
+浏览器的 `window[document.documentElement.dataset.productId + '-desk-diagnostics'].decodeOutputGaps` 记录最近至多 256 个解码
 输出间隔的 P95、最大值，以及距上次输出的时间。静止画面或用户主动退出
 不能按这个时间直接判为卡顿；只在持续变化的真实桌面夹具中判断连续性。
 解码输出与 `drawImage` 都不能证明物理屏幕已经呈现。
@@ -118,16 +118,16 @@ python scripts/video_network_compare.py artifacts/baseline/report.json artifacts
 `media-fps.json` 是结果，`media-builds.json` 记录实际二进制及测试源码摘要。
 运行目录还含临时授权材料，不能整目录提交。进程退出码与 `passed` 都应检查。
 
-`YOODESK_MEDIA_SECONDS` 可选 5–120 秒，默认 30；短测不能代替 30 秒基线。
+`DESK_ACCEPTANCE_MEDIA_SECONDS` 可选 5–120 秒，默认 30；短测不能代替 30 秒基线。
 `resume` 在初始帧率测量后执行 STUN→WSS→STUN，验证业务会话身份不变。
 媒体失败回退后，本页保持可靠视频，这是当前明确策略。
 
-设置 `YOODESK_MEDIA_UDP_DROP=1` 时，STUN 测试通过固定两端的加密 UDP
+设置 `DESK_ACCEPTANCE_MEDIA_UDP_DROP=1` 时，STUN 测试通过固定两端的加密 UDP
 代理运行，双向候选改写避免旁路；健康测量之后全丢包 800 ms，再验证恢复。
-进一步设置 `YOODESK_MEDIA_UDP_RANDOM=5` 可运行固定种子 1 的 5% UDP
+进一步设置 `DESK_ACCEPTANCE_MEDIA_UDP_RANDOM=5` 可运行固定种子 1 的 5% UDP
 随机丢包阶段，同时通过生产 SDK 发送桌面查询。报告包含实际转发/丢弃计数。
 全丢包期间预先排入解码器的帧仍可能输出，网络中断以代理计数为准。
-延迟可用 `YOODESK_UDP_DELAY_MS` 指定（0–500 ms）；这些都是同机测试，
+延迟可用 `DESK_ACCEPTANCE_UDP_DELAY_MS` 指定（0–500 ms）；这些都是同机测试，
 不能声称是跨公网测试。
 
 可先从 Desk 仓库独立校准原生 SCTP 字节恢复：
@@ -158,7 +158,7 @@ Windows 测试进程通过 `udp_clock.mjs` 加载本地 N-API 计时辅助模块
 每向 512 KiB 用户态延迟队列，每批最多交付 16 个数据报，防止定时器迟到
 导致人工突发。具体延迟以校准报告的实际分位数为准，不以配置值代替。
 
-设置 `YOODESK_MEDIA_UDP_RATE_BPS=5000000`，会在健康测量后对每方向的
+设置 `DESK_ACCEPTANCE_MEDIA_UDP_RATE_BPS=5000000`，会在健康测量后对每方向的
 UDP 载荷施加 5 Mbps 上限（不计 IP/UDP 头），使用明确的 128 KiB 等待队列，
 满队列丢尾并计数。持续 12 个采样周期后恢复容量，最多观察 30 秒；恢复
 成功要求连续三个完整区间达到目标帧率的 98.5%，同时保留会话、媒体通道
@@ -169,14 +169,14 @@ UDP 载荷施加 5 Mbps 上限（不计 IP/UDP 头），使用明确的 128 KiB 
 输入减去显式丢弃，且内容正确。`deliveryLate*` 相对实际串行发送时刻统计，
 不把预期的限速排队当作计时器迟到；端到端排队仍由独立收包时间测量。
 
-`YOODESK_MEDIA_CONTROL_BASELINE=1` 在视频阶段结束后真实删除该测试的
+`DESK_ACCEPTANCE_MEDIA_CONTROL_BASELINE=1` 在视频阶段结束后真实删除该测试的
 业务会话，仅在客户端阻止自动创建替代会话，然后通过同一生产 SDK/Native
 连接查询真实 Backend 的 capabilities。它核对 Native peer/ICE 端点不变、
 视频帧数不再增长、20 次响应均为已授权的协议 v2。只停止源动画不能替代
 这个基线：实测静态画面仍可能产生视频输出。视频阶段读取 session、无视频
 阶段读取 capabilities，两种载荷不同，不能据少量样本直接宣称延迟改善倍数。
 
-`YOODESK_MEDIA_FAULT=1` 在健康测量后关闭真实普通媒体 DataChannel，验证
+`DESK_ACCEPTANCE_MEDIA_FAULT=1` 在健康测量后关闭真实普通媒体 DataChannel，验证
 只重开视频到可靠载体、仅回退一次、同一业务会话和 Native peer/ICE 端点、
 继续解码且控制查询有效。它不模拟真实键鼠操作，也不重放输入或文件写入。
 
@@ -186,7 +186,7 @@ UDP 载荷施加 5 Mbps 上限（不计 IP/UDP 头），使用明确的 128 KiB 
 piece数及未知封装数，支持Annex B/AVCC；歧义不分类，不改数据或参考策略。
 累计值可能包含预热、弱网和后置画面检查，不当成正式FPS窗口的带宽统计。
 
-`YOODESK_MEDIA_QUALITY=1` 为Gateway的 `media_fps.mjs` 增加测帧结束后的
+`DESK_ACCEPTANCE_MEDIA_QUALITY=1` 为Gateway的 `media_fps.mjs` 增加测帧结束后的
 固定文字/细线/色块图案。需要Pillow和已校准2560×1440实体桌面，先确认自有
 窗口占有桌面，再只保存中心2160×1040裁剪及浏览器解码裁剪。Python报告RGB
 MSE/MAE/PSNR，不能当作感知质量或所有运动内容的质量。该模式不自动将PSNR
@@ -199,12 +199,12 @@ Canvas读回仅发生在FPS测量后，避免将软件栅格化影响混入吞�
 
 ### 撤销与绑定反向验收
 
-`YOODESK_MEDIA_REVOKE=1` 在已签名的真实桌面链路中禁用/恢复隔离服务的Desk
+`DESK_ACCEPTANCE_MEDIA_REVOKE=1` 在已签名的真实桌面链路中禁用/恢复隔离服务的Desk
 协议，验证现有媒体停止、旧上下文拒绝或关闭，并在新浏览器上下文、SDK实际
 就绪后检查禁用前未使用邀请不能重新登录，而恢复后新签发邀请可以登录并读取
 真实capabilities。设置在finally恢复，不读取或输出管理设置中的密码。
 
-`YOODESK_MEDIA_INVALID_BIND=nonce|peer|flow|replay` 使用显式STUN及UDP端点
+`DESK_ACCEPTANCE_MEDIA_INVALID_BIND=nonce|peer|flow|replay` 使用显式STUN及UDP端点
 观察，向真实已授权媒体能力通道发送指定绑定错误（保留合法字段和数值范围）。
 预期是拒绝媒体能力，可靠业务连接继续；同一session及ICE端点、仅一次视频
 回退、恢复目标帧率和控制查询成功均为门槛。它不授权匿名资源，不替代跨账号/
@@ -229,16 +229,16 @@ Host摘要应包含实际完成的`completedResetFences`、精确ACK拒绝关系
 连续性；即使另开64MiB/5%文件scope通过，也不能替代物理输入或FPS。兼容性须
 分别测新SDK/旧Host、旧SDK/新Host，确认未协商时没有隐式启用栅栏。
 
-`YOODESK_MEDIA_SMOKE_PENDING_FENCE_REVOKE=1`专门验证确认被挂起时的撤权，要求
-`--media-smoke --media-path stun`、wire v2及`YOODESK_MEDIA_SMOKE_REVOKE=1`。
-`YOODESK_MEDIA_REVOKE_KIND`可选protocol/remote/logout/password。夹具只拦下当前
+`DESK_ACCEPTANCE_MEDIA_SMOKE_PENDING_FENCE_REVOKE=1`专门验证确认被挂起时的撤权，要求
+`--media-smoke --media-path stun`、wire v2及`DESK_ACCEPTANCE_MEDIA_SMOKE_REVOKE=1`。
+`DESK_ACCEPTANCE_MEDIA_REVOKE_KIND`可选protocol/remote/logout/password。夹具只拦下当前
 已协商流实际生成的一条确认，不保存或重放其内容；其他ACK/输入/文件发送不改。
 触发撤权前须证明流仍打开、上传仍pending且确认挂起不足500ms。报告中的
 `revocation.pendingResetFence`记录挂起到关闭的时间，该值和原撤权到关闭时间
 都必须小于4500ms，防止将5000ms栅栏超时误计为即时撤权。仍检查在途上传拒绝、
 后续文件拒绝、暂存清理，以及logout时独立观众不受影响。
 
-该模式现支持`YOODESK_MEDIA_REVOKE_KIND=expiry`，可用STUN或TURN；当前同机验收
+该模式现支持`DESK_ACCEPTANCE_MEDIA_REVOKE_KIND=expiry`，可用STUN或TURN；当前同机验收
 用限速TURN确保64MiB上传在租期末仍pending。夹具在真实到期前约2000ms请求刷新，
 不改时钟/租期。实际确认必须在到期前1500–2500ms被挂起；浏览器实际关闭事件
 必须位于到期后0–999ms，且原4500ms关闭/上传拒绝/清理门槛仍保留。该更严格的
@@ -250,7 +250,7 @@ Host摘要应包含实际完成的`completedResetFences`、精确ACK拒绝关系
 
 ### 真实输入观察
 
-`YOODESK_MEDIA_INPUT_PROBE=1` 使用显式STUN、校准UDP代理，在FPS测量后增加
+`DESK_ACCEPTANCE_MEDIA_INPUT_PROBE=1` 使用显式STUN、校准UDP代理，在FPS测量后增加
 0%和5%丢包两个阶段，各50次F4。每次都验证自有动画窗口为实体前台/桌面
 采样点的所有者，再通过生产Viewer canvas发键；目标应用必须收到trusted
 事件并改变唯一颜色标记，随后观察真实WebCodecs解码canvas。不得改成在目标
@@ -262,17 +262,17 @@ Host摘要应包含实际完成的`completedResetFences`、精确ACK拒绝关系
 分位。此模式只验证交付并量化时延，不自动把低时延体验计为通过。探针SHA256
 记录在media-builds.json；结束恢复丢包和自有事件监听，不操作其他应用。
 
-额外设置 `YOODESK_MEDIA_INPUT_FILES=1` 时，使用同一业务双向64MiB合成文件，
+额外设置 `DESK_ACCEPTANCE_MEDIA_INPUT_FILES=1` 时，使用同一业务双向64MiB合成文件，
 UDP每方向1MiB/s、512KiB队列；两个丢包阶段仍各50次F4，每阶段至少10个完整
 输入样本须落在上传/下载均pending的真实并发窗口内。FPS先于文件负载测量，
 不当作负载下144FPS证明；交付正确性通过也不等于低时延体验自动通过。
 
 ### 直接IDR与帧率计数门槛
 
-`YOODESK_MEDIA_IDR_PROBE=1`（配合 `YOODESK_H264_NAL_DIAGNOSTICS=1`）在正常
+`DESK_ACCEPTANCE_MEDIA_IDR_PROBE=1`（配合 `YOODESK_H264_NAL_DIAGNOSTICS=1`）在正常
 FPS测量后连续请求三次refresh_video，检查每次恰好一个新epoch、重置Decoder
 后的真实输出、type-5 NAL增量、后一秒无重复关键起点及无媒体缺口/回退。
-`YOODESK_IDR_DIAGNOSTICS=1` 额外输出encoder-created/input-accepted固定事件，
+`DESK_ENGINE_IDR_DIAGNOSTICS=1` 额外输出encoder-created/input-accepted固定事件，
 每进程最多512条，无会话/流身份；accepted仅表示编码器接受输入，实际IDR
 仍必须由NAL和新解码器证据证明。它不验证LTR，也不把观察时间当物理呈现时间。
 
@@ -283,7 +283,7 @@ FPS为计数窗口中的实数，门槛为 `max(target*0.985,target-2)`；默认
 
 ### 非参考帧与NVENC能力查询
 
-`YOODESK_NVENC_NONREF_P=1` 是默认关闭的编码实验，必须配合真实NAL诊断
+`DESK_ENGINE_NVENC_NONREF_P=1` 是默认关闭的编码实验，必须配合真实NAL诊断
 检查输出，不能将av_opt_set成功当硬件能力。`vclRefBytes[0]`只计非参考VCL，
 `nonReferencePieces`只计无其他参考VCL的piece；均不是完整slice语法/可丢帧
 证明。新manifest记录请求的FPS/码率和两个实验布尔值，不输出完整环境变量。
@@ -297,12 +297,12 @@ Windows x64先准备固定hwcodec树，再运行
 
 ### 原生参考与独立丢帧解码实验
 
-`YOODESK_NVENC_REFERENCE_MODE=native|manual` 是显式实验，不改变默认驱动。
+`DESK_ENGINE_NVENC_REFERENCE_MODE=native|manual` 是显式实验，不改变默认驱动。
 native为原生VBR基线；manual交替提交参考与非参考P。实际输出标记必须来自
 生产编码回调且匹配目标帧率；仍经其他路径编码的画面不能冒充实验生效。
 配合 `YOODESK_H264_NAL_DIAGNOSTICS=1` 记录实际参考VCL分布，未知输入不推断。
 
-`YOODESK_MEDIA_NONREF_DECODE=1` 在FPS测量后启动第二真实WebCodecs解码器，
+`DESK_ACCEPTANCE_MEDIA_NONREF_DECODE=1` 在FPS测量后启动第二真实WebCodecs解码器，
 由既有刷新操作取得新IDR。产品解码与ACK保持完整，只有第二解码器跳过保守
 识别的非参考P。完整原生解码平面异步复制/哈希后按timestamp比较，像素/哈希
 只驻留有界内存，不写报告；要求单一不中断解码代次。它验证编码依赖基础，
@@ -316,7 +316,7 @@ native为原生VBR基线；manual交替提交参考与非参考P。实际输出�
 `media_profile=dependency2` 接入 v2；默认仍为 v1。新增schema不能当作运行验收。
 
 v2 主机须启用 `desk-engine` 并设置 `YOODESK_MEDIA_V2=1`。真实验收脚本使用
-`YOODESK_MEDIA_PROFILE=dependency2`，核对 v2 capability/critical/normal 通道，
+`DESK_ACCEPTANCE_MEDIA_PROFILE=dependency2`，核对 v2 capability/critical/normal 通道，
 不能在同一 Peer 上回退解释 v1 字节。回执与解码 ACK 经同一可靠 WS 按序入队；
 `media-socket-v2.test.mjs` 验证该顺序和队列溢出时禁止继续交付。
 
@@ -334,7 +334,7 @@ WS 和业务会话，并在切换后刷新取得新的真实解码输出。
 固定参与运行的二进制/脚本摘要。这个入口不验证 FPS、输入时延、画质或可见
 屏幕呈现；`--media-fps` 的桌面所属门槛保留，不能用 smoke 结果替代它。
 
-设置 `YOODESK_MEDIA_SMOKE_LOSS=1`、`YOODESK_NVENC_REFERENCE_MODE=manual`、
+设置 `DESK_ACCEPTANCE_MEDIA_SMOKE_LOSS=1`、`DESK_ENGINE_NVENC_REFERENCE_MODE=manual`、
 `YOODESK_MEDIA_V2_DIAGNOSTICS=1` 后，STUN smoke 另验证真实 UDP 随机丢包。
 代理在 10 秒阶段配置 10% 丢包（seed 7823），保留实际阶段时长、计数、时钟
 摘要和配置；浏览器必须自行生成回执，主机实际成功 SDK 结算必须与伪造回执
@@ -348,7 +348,7 @@ Host 的 `media_v2_summary` 默认关闭，最多每进程 128 条，仅计登�
 
 ### 同 SID 的 TURN 文件/视频并发
 
-设置 `YOODESK_MEDIA_SMOKE_FILES=1`，选择 `--media-smoke --media-path turn`，
+设置 `DESK_ACCEPTANCE_MEDIA_SMOKE_FILES=1`，选择 `--media-smoke --media-path turn`，
 配合 `--relay-bytes-per-second 1048576 --fps 30` 与本轮二进制路径。该模式与
 丢包 probe 分开运行，只修改隔离 Gateway 的签名双向预算。它从实际 grant
 提取数值及同 SID 检查结果，不记录 grant 或 SID，要求实际 relay/relay 候选。
@@ -367,7 +367,7 @@ probe 本身要求正值预算。Native 媒体预留现在合并细碎信用，�
 
 ### 刷新后迟到解码 ACK
 
-设置 `YOODESK_MEDIA_SMOKE_LATE_ACK=1` 与 `YOODESK_MEDIA_V2_DIAGNOSTICS=1`，
+设置 `DESK_ACCEPTANCE_MEDIA_SMOKE_LATE_ACK=1` 与 `YOODESK_MEDIA_V2_DIAGNOSTICS=1`，
 运行 STUN 或 TURN smoke。`late_ack_probe.mjs` 暂存一个旧 epoch 的真实解码
 ACK，待一次 refresh 后的新 epoch 已实际解码，再经原 WS 释放旧 ACK。要求
 只推进一个 epoch、无新增 gap/回退、业务会话不变，Host 记录 retiredAcks。
@@ -385,7 +385,7 @@ ACK 文本/PTS 不写报告，主机不能把它计为 SDK 解码成功或新 ep
 
 ### 真实权限撤销与恢复
 
-设置 `YOODESK_MEDIA_SMOKE_REVOKE=1`、`YOODESK_MEDIA_REVOKE_KIND=protocol|remote`，
+设置 `DESK_ACCEPTANCE_MEDIA_SMOKE_REVOKE=1`、`DESK_ACCEPTANCE_MEDIA_REVOKE_KIND=protocol|remote`，
 以 TURN、30 FPS、`--relay-bytes-per-second 1048576` 运行独立 smoke；关闭其他 probe。
 夹具在 SDK 已实际写入暂存且上传未完成时关闭本地开关，验证旧视频关闭、
 解码停止、上传取消、文件请求拒绝和暂存清理，再恢复设置。旧 HTTP 授权必须
@@ -394,7 +394,7 @@ ACK 文本/PTS 不写报告，主机不能把它计为 SDK 解码成功或新 ep
 或 capability 通道一并关闭，但旧视频通道必须关闭，不能因新登录而复活。
 结果见 handoff 的真实权限撤销章节；这不替代登出、密码变更或租约过期矩阵。
 
-`YOODESK_MEDIA_REVOKE_KIND=logout` 经生产 request 包装调用退出接口，不先执行
+`DESK_ACCEPTANCE_MEDIA_REVOKE_KIND=logout` 经生产 request 包装调用退出接口，不先执行
 UI 主动断开。复用视频/上传停止、暂存清理、旧授权拒绝和新上下文实际出画检查。
 该模式不恢复本地开关，并要求退出前独立未使用邀请仍可登录；退出只撤销当前
 访问会话，不应撤销全部邀请。在途上传的具体错误码单独记录，后续文件请求
@@ -405,12 +405,12 @@ logout probe 现额外在退出前用独立邀请建立第二浏览器真实视�
 保持、无新增回退、无解码/分片错误且 capabilities=200。此检查证明基础隔离，
 不测量第二观众的输出间隔或 QoS 公平性。最新证据见 handoff 双浏览器章节。
 
-`YOODESK_MEDIA_REVOKE_KIND=password` 仅读取本轮 runtime 的生成密码，提交随机
+`DESK_ACCEPTANCE_MEDIA_REVOKE_KIND=password` 仅读取本轮 runtime 的生成密码，提交随机
 新密码并在 finally 用管理接口恢复原值，不输出密码。要求在途视频/文件撤销，
 新密码生效期间旧密码 401、新密码 200，恢复后旧授权和旧邀请仍被拒绝，独立
 新邀请登录后实际视频解码。此模式改变隔离实例的密码，不操作已安装服务。
 
-`YOODESK_MEDIA_REVOKE_KIND=expiry` 将初始邀请有效期设为 20 秒，使用 64 MiB
+`DESK_ACCEPTANCE_MEDIA_REVOKE_KIND=expiry` 将初始邀请有效期设为 20 秒，使用 64 MiB
 在途上传，保留正常续期行为但不主动断开、不改系统时钟、不调用撤销接口。
 邀请期限限制访问 absolute deadline；要求至少尚余 1 秒时已取得上传进度，
 并观测服务端到期关闭视频、拒绝文件、清空暂存，独立有效邀请和新视频仍可用。
@@ -419,7 +419,7 @@ logout probe 现额外在退出前用独立邀请建立第二浏览器真实视�
 
 ### 两观众共享视频慢 ACK 诊断
 
-`YOODESK_MEDIA_SMOKE_MULTI=1` 独立运行 smoke，关闭其他 probe。第二个独立
+`DESK_ACCEPTANCE_MEDIA_SMOKE_MULTI=1` 独立运行 smoke，关闭其他 probe。第二个独立
 浏览器先正常解码，随后将真实 `video_received` 延迟 1000 ms 原样发送，最多
 64 个在途定时项；不伪造 ACK、不修改视频、不丢弃参考帧。记录双正常 6 秒、
 慢 ACK 12 秒、恢复 12 秒、慢观众退出后剩余观众 2 秒的解码计数与错误/回退。
@@ -429,10 +429,10 @@ logout probe 现额外在退出前用独立邀请建立第二浏览器真实视�
 这些基础诊断不是正常144 FPS、可见质量、输入延迟或完整 P5 验收。
 每秒同时查询两边业务会话，要求200及会话一致；恢复后半段解码吞吐至少回到
 各自基线85%，这是本诊断的恢复门槛，不是要求弱网期间快观众保持原帧率。
-设置 `YOODESK_VIDEO_METRICS=1` 可另观察 SDK 共享目标码率/帧率；目标码率
+设置 `DESK_VIDEO_METRICS=1` 可另观察 SDK 共享目标码率/帧率；目标码率
 不是实测带宽，也不是可见画质。当前 runner 尚未对目标码率完全恢复设门槛。
 
-用 `YOODESK_MEDIA_MULTI_RECOVERY_MS` 可将恢复观察窗口配置为12000..120000 ms，
+用 `DESK_ACCEPTANCE_MEDIA_MULTI_RECOVERY_MS` 可将恢复观察窗口配置为12000..120000 ms，
 默认12000；各阶段记录UTC起止时间，便于与同机 SDK metrics 精确分段。
 运行结束后执行 `python scripts/desk_acceptance/summarize_shared_recovery.py <runtime>`
 （Gateway目录）。它生成 `shared-recovery-targets.json`：要求每阶段与恢复末2秒
@@ -502,13 +502,13 @@ adapter摘要只是工作区输入。当前候选性能因桌面对话框遮挡�
 
 ### 默认编码器UDP丢包与绑定拒绝
 
-`YOODESK_MEDIA_SMOKE_LOSS=1` 现在可直接选择默认编码器，仍要求STUN及
+`DESK_ACCEPTANCE_MEDIA_SMOKE_LOSS=1` 现在可直接选择默认编码器，仍要求STUN及
 `YOODESK_MEDIA_V2_DIAGNOSTICS=1`。10秒10%随机UDP丢包必须实际丢弃数据报、
 loss期间仍有解码进展、无非预期回退/解码错误且业务保留；生成回执总数必须
 与SDK成功结算相符。默认编码器未产生disposable时允许0回执，报告不得宣称
 选择性丢弃已验证。原manual专用严格证明门槛仍保留，但不是本轮开发方向。
 
-独立设置 `YOODESK_MEDIA_INVALID_BIND=nonce|peer|flow|replay` 可在同一smoke
+独立设置 `DESK_ACCEPTANCE_MEDIA_INVALID_BIND=nonce|peer|flow|replay` 可在同一smoke
 执行真实绑定拒绝，复用既有字段、合法格式和已有STUN UDP夹具。要求可靠
 视频恢复、同一业务和查询200、路径仍STUN、观测代理端点组合不变。不持久化
 绑定内容，不将这些单流拒绝等同于完整跨会话权限或载体身份矩阵。
@@ -516,10 +516,10 @@ loss期间仍有解码进展、无非预期回退/解码错误且业务保留；
 ### 持续随机丢包观察
 
 持续随机丢包可独立使用 `--media-smoke --media-path resume`，设置
-`YOODESK_MEDIA_SMOKE_LOSS=1`、`YOODESK_MEDIA_V2_DIAGNOSTICS=1`，以及
-`YOODESK_MEDIA_SMOKE_LOSS_DURATION_MS=120000` 进行两分钟观察。
+`DESK_ACCEPTANCE_MEDIA_SMOKE_LOSS=1`、`YOODESK_MEDIA_V2_DIAGNOSTICS=1`，以及
+`DESK_ACCEPTANCE_MEDIA_SMOKE_LOSS_DURATION_MS=120000` 进行两分钟观察。
 时长默认 10000ms，允许 10000–600000ms；非 resume 随机丢包模式拒绝扩展时长。
-`YOODESK_MEDIA_SMOKE_LOSS_PERCENT` 仍允许 1–50，默认 10，随机种子仍为 7823。
+`DESK_ACCEPTANCE_MEDIA_SMOKE_LOSS_PERCENT` 仍允许 1–50，默认 10，随机种子仍为 7823。
 夹具按时长降低采样频率，将丢包阶段观察控制在约 120 次，恢复阶段仍保留
 原有 12 次查询和健康检查；报告保存配置/实际时长、采样间隔、实际丢包数量、
 出画进展和业务查询。启动器将对应超时增加扩展的观察时长。
@@ -530,7 +530,7 @@ loss期间仍有解码进展、无非预期回退/解码错误且业务保留；
 ### 编码失败时的文件并发
 
 独立选择 `--media-smoke --media-path turn`，同时设置
-`YOODESK_MEDIA_SMOKE_FILES=1` 和 `YOODESK_MEDIA_SMOKE_CODEC_FAILURE=files`。
+`DESK_ACCEPTANCE_MEDIA_SMOKE_FILES=1` 和 `DESK_ACCEPTANCE_MEDIA_SMOKE_CODEC_FAILURE=files`。
 先使用真实 AV1 解码，合成文件上传/下载均进行中且下载已有进展后，才启用
 既有异步解码故障注入器并请求新关键帧。要求默认及软件尝试恰好两次错误、
 一次能力缩减，恢复到 H.264 真实出画时两项文件任务仍未结束，原业务和媒体
@@ -552,13 +552,13 @@ loss期间仍有解码进展、无非预期回退/解码错误且业务保留；
 增长数据仅供分析，不自动判定泄漏；整个夹具退出不能证明每个业务退出后的
 资源回收，间隔采样也不能覆盖两次采样之间创建并退出的进程。
 
-双观众模式另可设置 `YOODESK_MEDIA_SMOKE_CAPACITY=1`，必须配合
-`YOODESK_MEDIA_SMOKE_MULTI=1`、`--media-smoke --desk-max-sessions 2`。
+双观众模式另可设置 `DESK_ACCEPTANCE_MEDIA_SMOKE_CAPACITY=1`，必须配合
+`DESK_ACCEPTANCE_MEDIA_SMOKE_MULTI=1`、`--media-smoke --desk-max-sessions 2`。
 两位观众真实出画后，以现有授权提交第三个只读业务创建请求，要求精确返回
 429/capacity_exceeded，且原两业务查询仍为 200；后续原有退出、重入和共享恢复
 检查仍执行。若意外创建成功，夹具会尝试关闭该额外业务后保留验收失败。
 该检查只证明业务会话数上限及退出后的额度复用，不等于媒体队列/内存上限证明。
-可配合 `YOODESK_MEDIA_SMOKE_REENTRY_CYCLES=5` 重复退出/新邀请入场；允许1–5次，
+可配合 `DESK_ACCEPTANCE_MEDIA_SMOKE_REENTRY_CYCLES=5` 重复退出/新邀请入场；允许1–5次，
 默认1次，超过1次要求MULTI及max_sessions=2。每轮都必须使用不同的新业务、
 真实解码至少3帧，原观众在该轮中继续出画；报告reentries仅保存脱敏状态。
 错误次数和错误模式在创建运行环境前拒绝，不能靠提高会话上限掩盖槽位未释放。
@@ -590,13 +590,13 @@ Cookie和票据不写报告或URL。
 
 ```powershell
 $env:YOODESK_MEDIA_V2='1'
-$env:YOODESK_MEDIA_PROFILE='dependency2'
+$env:DESK_ACCEPTANCE_MEDIA_PROFILE='dependency2'
 $env:YOODESK_LAB_FILE_CREDENTIALS='1'
-$env:YOODESK_MEDIA_SMOKE_FILES='1'
-$env:YOODESK_MEDIA_SMOKE_UDP_FILES_DELAY_MS='0'
-$env:YOODESK_MEDIA_SMOKE_UDP_FILES_LOSS_PERCENT='5'
-$env:YOODESK_MEDIA_SMOKE_UDP_FILES_LOSS_SEED='17'
-$env:YOODESK_MEDIA_SMOKE_UDP_FILES_MIB='64'
+$env:DESK_ACCEPTANCE_MEDIA_SMOKE_FILES='1'
+$env:DESK_ACCEPTANCE_MEDIA_SMOKE_UDP_FILES_DELAY_MS='0'
+$env:DESK_ACCEPTANCE_MEDIA_SMOKE_UDP_FILES_LOSS_PERCENT='5'
+$env:DESK_ACCEPTANCE_MEDIA_SMOKE_UDP_FILES_LOSS_SEED='17'
+$env:DESK_ACCEPTANCE_MEDIA_SMOKE_UDP_FILES_MIB='64'
 python scripts/desk_acceptance/start.py --gateway ../desk/artifacts/media-p3/v2-upload-sliding-timing-gateway.exe --connector ../desk/artifacts/media-p3/connector-lab-capacity-20261129.exe --web-service ../webservice/target/x86_64-pc-windows-msvc/release/web-service.exe --desk-library ../desk/target/x86_64-pc-windows-msvc/release/yoodesk_desk.dll --media-smoke --media-smoke-motion --media-path stun --fps 30 --relay-bytes-per-second 1048576 --desk-max-sessions 2
 ```
 
@@ -616,6 +616,6 @@ python scripts/desk_acceptance/start.py --gateway ../desk/artifacts/media-p3/v2-
 
 resume随机丢包的恢复门槛以丢包结束时的decoded为基准，撤掉丢包后须在原20秒期限内新增至少6帧，报告resumeLoss.recoveryMs；丢包前累计帧数不能代替恢复进展。原业务、控制查询5秒、错误/回退及载体切换断言保持不变。短时通过不证明十分钟UDP持续，也不代表物理FPS/输入或资源回收。
 
-YOODESK_MEDIA_SMOKE_REOPEN_COMPAT=server/client仅配合独立v2/resume smoke；FILES、REVOKE、CARRIER_LOSS等其他探测关闭。此模式使用真实双向50ms UDP延迟，验证能力晚到时可靠视频继续。server组合使用新Gateway SDK与旧ddf8 DLL；client组合使用无abort的fe18 SDK与声明能力的新DLL。必须观测媒体已可用，但缺少相应升级能力时零升级、原业务/原视频保持、仅一次业务创建、实际可靠解码前进与原业务控制200。
+DESK_ACCEPTANCE_MEDIA_SMOKE_REOPEN_COMPAT=server/client仅配合独立v2/resume smoke；FILES、REVOKE、CARRIER_LOSS等其他探测关闭。此模式使用真实双向50ms UDP延迟，验证能力晚到时可靠视频继续。server组合使用新Gateway SDK与旧ddf8 DLL；client组合使用无abort的fe18 SDK与声明能力的新DLL。必须观测媒体已可用，但缺少相应升级能力时零升级、原业务/原视频保持、仅一次业务创建、实际可靠解码前进与原业务控制200。
 
 这是兼容性负向范围，明确不证明独立媒体、FPS、物理输入或文件传输。普通smoke的独立媒体/刷新/解码检查未放宽，成功报告分别写legacyReopen和独立scope。错误组合在创建fixture前拒绝，180秒期限保持。

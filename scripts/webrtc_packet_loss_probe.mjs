@@ -14,7 +14,7 @@ const binary=process.argv[2];
 if(!binary||!process.argv[3])throw new Error('Native probe binary and JSON output required');
 const output=resolve(process.argv[3]);
 const proxy=await createIceProxy();
-const delayMs=Number(process.env.YOODESK_UDP_DELAY_MS||0);proxy.setDelay(delayMs);
+const delayMs=Number(process.env.DESK_ACCEPTANCE_UDP_DELAY_MS||0);proxy.setDelay(delayMs);
 const report={v:1,scope:'same-machine real Native/Chromium WebRTC UDP packet-loss calibration; synthetic bytes, not authorization or desktop FPS',passed:false};
 const server=createServer((request,response)=>{response.setHeader('Cache-Control','no-store');
   response.end(request.url==='/control'?'control-ok':'<!doctype html><title>UDP loss calibration</title>');});

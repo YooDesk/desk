@@ -1,5 +1,5 @@
-#ifndef YOODESK_ENGINE_V3_H
-#define YOODESK_ENGINE_V3_H
+#ifndef DESK_ENGINE_V3_H
+#define DESK_ENGINE_V3_H
 #include <stddef.h>
 #include <stdint.h>
 

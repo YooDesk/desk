@@ -251,13 +251,13 @@ def main():
         clang_args = shlex.split(os.environ.get("BINDGEN_EXTRA_CLANG_ARGS", ""))
         for header in ("linux/videodev2.h", "linux/input.h", "linux/uinput.h"):
             result = subprocess.run(
-                [os.environ.get("YOODESK_BINDGEN_CLANG", "clang-10"), *clang_args, *shlex.split(flags), "-fsyntax-only", "-x", "c", "-"],
+                [os.environ.get("ENGINE_BINDGEN_CLANG", "clang-10"), *clang_args, *shlex.split(flags), "-fsyntax-only", "-x", "c", "-"],
                 input=f"#include <{header}>\n", text=True, capture_output=True, timeout=60,
             )
             if result.returncode:
                 report["header_compile_errors"].append({"bindgen_header": header, "error": result.stderr})
         result = subprocess.run(
-            [*compiler, "-fPIE", "-pie", "-Wl,--no-as-needed", "-x", "c", "-", "-o", "/tmp/yoodesk-engine-link-probe",
+            [*compiler, "-fPIE", "-pie", "-Wl,--no-as-needed", "-x", "c", "-", "-o", "/tmp/component-engine-link-probe",
              *[f"-l{library}" for library in LIBRARIES]],
             input="int main(void) { return 0; }\n", text=True, capture_output=True, timeout=60,
         )
@@ -265,7 +265,7 @@ def main():
             report["link_compile_errors"].append(result.stderr)
         elif os.environ.get("QEMU"):
             qemu = os.environ["QEMU"]
-            probe = "/tmp/yoodesk-engine-link-probe"
+            probe = "/tmp/component-engine-link-probe"
             runtime = subprocess.run([qemu, probe], text=True, capture_output=True, timeout=60)
             if runtime.returncode:
                 trace = subprocess.run(
@@ -278,9 +278,9 @@ def main():
                 )
         result = subprocess.run(
             [*shlex.split(os.environ["CXX"]), "-fPIC", "-shared", "-Wl,-z,defs",
-             "-x", "c++", "-", "-o", "/tmp/yoodesk-engine-cxx-link-probe.so"],
+             "-x", "c++", "-", "-o", "/tmp/component-engine-cxx-link-probe.so"],
             input=("#include <stdexcept>\n"
-                   "extern \"C\" int yoodesk_cxx_probe(int fail) {\n"
+                   "extern \"C\" int engine_cxx_probe(int fail) {\n"
                    "try { if (fail) throw std::runtime_error(\"probe\"); }\n"
                    "catch (const std::exception&) { return 1; } return 0; }\n"),
             text=True, capture_output=True, timeout=60,
@@ -293,11 +293,11 @@ def main():
         # fallback cannot remain hidden behind an unused library flag.
         result = subprocess.run(
             [*compiler, "-fPIC", "-shared", "-Wl,--no-as-needed", "-Wl,-z,defs",
-             *shlex.split(flags), "-x", "c", "-", "-o", "/tmp/yoodesk-engine-shared-link-probe.so",
+             *shlex.split(flags), "-x", "c", "-", "-o", "/tmp/component-engine-shared-link-probe.so",
              *[f"-l{library}" for library in LIBRARIES]],
             input=("#include <pthread.h>\n"
                    "#include <dbus/dbus.h>\n"
-                   "int yoodesk_probe(pthread_t *thread, void *(*start)(void *)) {\n"
+                   "int engine_link_probe(pthread_t *thread, void *(*start)(void *)) {\n"
                    "DBusServer *server = dbus_server_listen(\"unix:tmpdir=/tmp\", 0);\n"
                    "if (server) dbus_server_unref(server);\n"
                    "return pthread_create(thread, 0, start, 0); }\n"),

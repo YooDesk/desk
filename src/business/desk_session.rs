@@ -141,7 +141,7 @@ impl std::fmt::Debug for DeskSession {
 /// 会话操作需要的路径前缀信息，用于生成 event/stream URL。
 #[derive(Debug, Clone)]
 pub struct UrlBase {
-    /// 产品前缀，例如 `/yoodesk`。
+    /// 产品前缀，例如 `/<product_id>`。
     pub product_id: String,
 }
 
@@ -869,7 +869,7 @@ impl DeskSessionManager {
             backend,
             EncoderSettings::default(),
             DEFAULT_MAX_SESSIONS,
-            "yoodesk",
+            env!("PRODUCT_ID"),
         )
     }
 

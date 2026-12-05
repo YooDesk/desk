@@ -21,16 +21,16 @@ platform="$1"
 target="$2"
 
 export DEBIAN_FRONTEND=noninteractive
-tools=/opt/yoodesk-tools
+tools=/opt/component-tools
 mkdir -p "$tools/apt-archives/partial"
 # Retry individual downloads, rather than fetching the full dependency set
 # again after one HTTP connection fails. Keep downloaded packages for retries.
-cat > /etc/apt/apt.conf.d/80yoodesk-downloads <<'EOF'
+cat > /etc/apt/apt.conf.d/80component-downloads <<'EOF'
 Acquire::Retries "3";
 Acquire::http::Timeout "20";
 Acquire::https::Timeout "20";
 Binary::apt-get::APT::Keep-Downloaded-Packages "true";
-Dir::Cache::archives "/opt/yoodesk-tools/apt-archives";
+Dir::Cache::archives "/opt/component-tools/apt-archives";
 EOF
 # archive.ubuntu.com is unreliable from CI runners (connection refused or
 # timeout). Canonical's Azure mirror serves the same bionic archive.
@@ -69,7 +69,7 @@ for attempt in 1 2 3; do
     apt-get update && sleep $((attempt * 15))
 done
 
-tools=/opt/yoodesk-tools
+tools=/opt/component-tools
 mkdir -p "$tools"
 # Compiler wrappers: they add the target sysroot and the multiarch
 # include/library directories, and drop -m64 (which cc-rs derives from the
@@ -78,7 +78,7 @@ mkdir -p "$tools"
 # which a plain string join would split.
 cp /workspace/scripts/cc-wrapper.sh "$tools/cc-wrapper"
 chmod +x "$tools/cc-wrapper"
-for entry in     "loong64:/opt/yoodesk-tools/cross-tools/bin/loongarch64-unknown-linux-gnu:/opt/yoodesk-tools/sysroot-loong64:loongarch64-linux-gnu"     "mips64el:/opt/yoodesk-tools/bin/mips64el-linux-gnuabi64:/opt/yoodesk-tools/sysroot-mips64el:mips64el-linux-gnuabi64"; do
+for entry in     "loong64:/opt/component-tools/cross-tools/bin/loongarch64-unknown-linux-gnu:/opt/component-tools/sysroot-loong64:loongarch64-linux-gnu"     "mips64el:/opt/component-tools/bin/mips64el-linux-gnuabi64:/opt/component-tools/sysroot-mips64el:mips64el-linux-gnuabi64"; do
     IFS=: read -r suffix bindir sysroot multiarch <<< "$entry"
     for language in cc cxx; do
         case "$language" in
@@ -88,7 +88,7 @@ for entry in     "loong64:/opt/yoodesk-tools/cross-tools/bin/loongarch64-unknown
         wrapper="$tools/meson-${language}-${suffix}"
         {
             echo '#!/bin/bash'
-            echo "exec /opt/yoodesk-tools/cc-wrapper '$compiler' '$sysroot' '$multiarch' \"\$@\""
+            echo "exec /opt/component-tools/cc-wrapper '$compiler' '$sysroot' '$multiarch' \"\$@\""
         } > "$wrapper"
         chmod +x "$wrapper"
     done
@@ -118,8 +118,7 @@ fi
 # build targets glibc 2.17+, so it runs on this 18.04 image unchanged.
 if [[ ! -x "$tools/bin/python3.13" ]]; then
     python_tarball=/tmp/python-standalone.tar.gz
-    python_url='https://github.com/YooDesk/desk/releases/download/sysroot-mips64el-loongnix-d10/python-3.13.18-standalone.tar.gz'
-    python_sha='126343c54daff4068efc1ac269518d0cc202d57857794948103dd1454e8881be'
+    read -r python_url python_sha < <(awk '$1 == "python-3.13.18-standalone.tar.gz" {print $2, $3}' "$(dirname "$0")/cross-downloads.lock")
     curl -fL --retry 3 "$python_url" -o "$python_tarball"
     echo "$python_sha  $python_tarball" | sha256sum -c -
     mkdir -p "$tools"
@@ -211,7 +210,7 @@ cpu_family = 'loongarch64'
 cpu = 'loongarch64'
 endian = 'little'
 EOF
-    export YOODESK_MESON_CROSS_FILE="$tools/meson-cross-loong64.ini"
+    export DESK_MESON_CROSS_FILE="$tools/meson-cross-loong64.ini"
     build_args=()
     ;;
 linux-mips64el)
@@ -260,20 +259,20 @@ cpu_family = 'mips64el'
 cpu = 'mips64'
 endian = 'little'
 EOF
-    export YOODESK_MESON_CROSS_FILE="$tools/meson-cross-mips64el.ini"
+    export DESK_MESON_CROSS_FILE="$tools/meson-cross-mips64el.ini"
     # Loongnix ships libdrm 2.4.97; drmtap needs drmModeFB2 (2.4.99+), so the
     # DRM capture runtime is not built for this port. X11/Wayland capture
     # inside the engine still works.
-    export YOODESK_SKIP_DRMTAP=1
+    export DESK_SKIP_DRMTAP=1
     # Embed the libraries absent from the target system or too old for the
     # engine API. Other distro media libraries keep their original ABI.
     export AOM_STATIC=1
     export LIBYUV_STATIC=1
-    export YOODESK_STATIC_AOM_DIR="$sysroot_mips"
-    export YOODESK_STATIC_YUV_DIR="$sysroot_mips"
+    export DESK_STATIC_AOM_DIR="$sysroot_mips"
+    export DESK_STATIC_YUV_DIR="$sysroot_mips"
     export RUSTC_BOOTSTRAP=1
     # The engine workspace builds std from source too: no prebuilt mips64 std.
-    export YOODESK_ENGINE_CARGO_ARGS="-Z build-std=std,panic_abort"
+    export DESK_ENGINE_CARGO_ARGS="-Z build-std=std,panic_abort"
     build_args=(-Z build-std=std,panic_abort)
     ;;
 esac
@@ -282,8 +281,8 @@ rustc --version
 "$QEMU" --version | head -n1
 # Fail early with the linker's actual diagnostic if the cached sysroot or
 # C++ toolchain is incomplete, before Cargo builds the large engine graph.
-printf '#include <stdio.h>\nint main(void) { return puts("C toolchain ready") < 0; }\n' | "$CC" -x c - -o /tmp/yoodesk-cross-c
-printf '#include <vector>\nint main() { std::vector<int> v(1, 0); return v[0]; }\n' | "$CXX" -x c++ - -o /tmp/yoodesk-cross-cxx
+printf '#include <stdio.h>\nint main(void) { return puts("C toolchain ready") < 0; }\n' | "$CC" -x c - -o /tmp/component-cross-c
+printf '#include <vector>\nint main() { std::vector<int> v(1, 0); return v[0]; }\n' | "$CXX" -x c++ - -o /tmp/component-cross-cxx
 # The compiler and linker are ready. Save their downloads and the resumable
 # sysroot even when a later completeness audit finds a missing dependency.
 printf '%s\n' "rust-1.99.0 cross-$platform compiler-ready" > "$tools/.ready"
@@ -316,18 +315,19 @@ if (( ${#missing_packages[@]} )); then
 fi
 python3.13 ci/audit_engine_sysroot.py --root "$tools/sysroot-${platform#linux-}" \
     --platform "$platform" --check-headers --report "/workspace/artifacts/sysroot-audit-$platform.json"
-if [[ "${YOODESK_SYSROOT_AUDIT_ONLY:-0}" == 1 ]]; then
+if [[ "${SYSROOT_AUDIT_ONLY:-0}" == 1 ]]; then
     mkdir -p /workspace/dist
     cp "/workspace/artifacts/sysroot-audit-$platform.json" /workspace/dist/
     exit 0
 fi
 native_sdk_root="$tools/sysroot-${platform#linux-}"
-if [[ -f "$native_sdk_root/yoodesk-native-sdk.json" ]]; then
-    python3.13 ci/native_sdk.py verify "$platform" "$native_sdk_root"
-    export OPENH264_LIB_DIR="$native_sdk_root/yoodesk-native/openh264"
-    export MOZJPEG_LIB_DIR="$native_sdk_root/yoodesk-native/mozjpeg"
+native_sdk_manifest=$(python3.13 ci/native_sdk.py manifest-name "$platform")
+if [[ -f "$native_sdk_root/$native_sdk_manifest" ]]; then
+    native_sdk_libraries=$(python3.13 ci/native_sdk.py verify "$platform" "$native_sdk_root")
+    export OPENH264_LIB_DIR="$native_sdk_libraries/openh264"
+    export MOZJPEG_LIB_DIR="$native_sdk_libraries/mozjpeg"
     if [[ "$platform" == linux-loong64 ]]; then
-        export YOODESK_PREBUILT_DRMTAP_DIR="$native_sdk_root/yoodesk-native/drmtap"
+        export DESK_PREBUILT_DRMTAP_DIR="$native_sdk_libraries/drmtap"
     fi
 fi
 python3.13 scripts/prepare_sources.py
@@ -343,8 +343,8 @@ python3.13 scripts/prepare_nix.py
 # Build the engine static library for the cross target.
 python3.13 scripts/build_engine.py
 
-export YOODESK_DESK_ENGINE_LIB_DIR="/workspace/desk-engine/target/$target/release"
-export YOODESK_DESK_ENGINE=1
+export DESK_ENGINE_LIB_DIR="/workspace/desk-engine/target/$target/release"
+export DESK_PACKAGE_ENGINE=1
 
 runner_var="CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_RUNNER"
 export "$runner_var=$QEMU"

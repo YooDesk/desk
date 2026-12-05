@@ -17,8 +17,8 @@ use tokio::sync::watch;
 
 // 与 unix_worker/windows_worker 一致接收借用路径，由调用方保留所有权。
 pub(crate) fn run_worker(path: &str, parent_pid: u32) -> io::Result<()> {
-    if std::env::var_os("YOODESK_MACOS_LOGINWINDOW").is_none() {
-        std::env::set_var("YOODESK_MACOS_AQUA_WORKER", "1");
+    if std::env::var_os(format!("{}_MACOS_LOGINWINDOW", env!("PRODUCT_ID").replace('-', "_"))).is_none() {
+        std::env::set_var(format!("{}_MACOS_AQUA_WORKER", env!("PRODUCT_ID").replace('-', "_")), "1");
     }
     // RustDesk 把键鼠事件排到主队列。保留实际的主线程和 GUI run loop，
     // 避免 dispatch_main 退出调用线程后由后台线程执行 CoreGraphics 输入。
@@ -205,7 +205,7 @@ fn require_root() -> io::Result<()> {
 pub(crate) fn run_loginwindow_agent() -> io::Result<()> {
     require_root()?;
     // 在启动任何线程前标记受控角色；RustDesk 仅在此角色选登录窗口输入。
-    std::env::set_var("YOODESK_MACOS_LOGINWINDOW", "1");
+    std::env::set_var(format!("{}_MACOS_LOGINWINDOW", env!("PRODUCT_ID").replace('-', "_")), "1");
     let path = loginwindow_handoff();
     while fs::metadata("/dev/console")?.uid() == 0 {
         match fs::read(&path) {
@@ -241,7 +241,7 @@ fn private_dir(path: &Path) -> io::Result<()> {
 
 fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     use std::io::Write;
-    let temporary = path.with_file_name(format!(".yoodesk-{}", uuid::Uuid::new_v4()));
+    let temporary = path.with_file_name(format!(".{}-{}", env!("PRODUCT_ID"), uuid::Uuid::new_v4()));
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -341,8 +341,9 @@ fn start(session: &Session) -> io::Result<(Agent, Arc<dyn rpc::Transport>)> {
         .iter()
         .map(|arg| format!("<string>{}</string>", xml(arg)))
         .collect();
+    let service_env = format!("{}_ENGINE_SERVICE_NAME", env!("PRODUCT_ID").replace('-', "_"));
     let journal = format!(
-        "<key>EnvironmentVariables</key><dict><key>YOODESK_ENGINE_SERVICE_NAME</key><string>{label}</string></dict>"
+        "<key>EnvironmentVariables</key><dict><key>{service_env}</key><string>{label}</string></dict>"
     );
     let document = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>

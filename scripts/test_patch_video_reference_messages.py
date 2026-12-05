@@ -49,10 +49,10 @@ class PatchTests(unittest.TestCase):
             self.assertEqual(static_stamp,static.stat().st_mtime_ns)
             self.assertIn('encoder.encode_input(frame, ms)',static_bytes.decode('utf-8'))
             text = first.decode('utf-8')
-            self.assertEqual(text.count('let mut encoder = YoodeskReferenceEncoder::new'), 1)
-            self.assertIn('sp.is_option_true(YOODESK_REFERENCE_CONTROL_OPTION)', text)
-            self.assertIn('encoder: &mut YoodeskReferenceEncoder', text)
-            self.assertEqual(text.count('pub mod yoodesk_reference_schedule'), 1)
+            self.assertEqual(text.count('let mut encoder = DeskReferenceEncoder::new'), 1)
+            self.assertIn('sp.is_option_true(DESK_REFERENCE_CONTROL_OPTION)', text)
+            self.assertIn('encoder: &mut DeskReferenceEncoder', text)
+            self.assertEqual(text.count('pub mod desk_adapter_reference_schedule'), 1)
 
     def test_unknown_common_input_signature_does_not_commit_service_edit(self):
         with tempfile.TemporaryDirectory() as directory:

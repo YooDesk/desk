@@ -207,7 +207,7 @@ pub async fn supervise(
                 let result=async{
                     let mut child=process::spawn(selected,&records)?;
                     let wayland=child.desktop.env.get("XDG_SESSION_TYPE").is_some_and(|kind|kind=="wayland");
-                    if wayland && !child.prefers_x11() && std::env::var("YOODESK_ENGINE_DRM_REQUESTED").ok().as_deref().unwrap_or("1")=="1" {
+                    if wayland && !child.prefers_x11() && std::env::var(format!("{}_ENGINE_DRM_REQUESTED", env!("PRODUCT_ID").replace('-', "_"))).ok().as_deref().unwrap_or("1")=="1" {
                         for probe in [true,false] {
                             let endpoint=UnixEndpoint::new_for_user(0,0)?;
                             let pid=child.start_helper(endpoint.name(),probe)?;

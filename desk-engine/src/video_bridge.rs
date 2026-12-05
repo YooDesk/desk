@@ -37,7 +37,7 @@ impl Cache {
         picture: (Vec<u8>, bool, i64, crate::video_codec_tag::VideoCodec), pts: i64)
     {
         let (bytes,key,source_pts,codec)=picture;
-        let source_reference=librustdesk::video_service::yoodesk_video_reference_metadata(message,source_pts);
+        let source_reference=librustdesk::video_service::desk_adapter_video_reference_metadata(message,source_pts);
         let reference=self.references.map(source_pts,pts,key,source_reference);
         self.last_pts=pts;
         if key {
@@ -240,7 +240,7 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32, decoding: crat
     let sub = librustdesk::ConnInner::new(conn, Some(tx), Some(tv));
     // 复用上游显示服务持续维护Wayland布局/uinput范围，而不是自建刷新线程。
     #[cfg(target_os = "linux")]
-    if std::env::var("YOODESK_ENGINE_USER_UINPUT").as_deref() == Ok("1") {
+    if std::env::var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1") {
         let layout = state
             .layout
             .get_or_insert_with(librustdesk::display_service::new)
@@ -249,7 +249,7 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32, decoding: crat
     }
     // Apply before the first subscriber starts capture. Existing viewers share
     // the same immutable process policy, including encoder rebuilds.
-    service.set_option_bool(librustdesk::video_service::YOODESK_REFERENCE_CONTROL_OPTION,
+    service.set_option_bool(librustdesk::video_service::DESK_REFERENCE_CONTROL_OPTION,
         state.reference_policy);
     PublicService::on_subscribe(&service, sub.clone());
     PublicService::on_subscribe(&cursor, sub.clone());
@@ -287,10 +287,10 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32, decoding: crat
                         let mut qos = librustdesk::video_service::VIDEO_QOS.lock().unwrap();
                         if let Some(delay) = sample { qos.user_network_delay(conn, delay); }
                         if let Some(elapsed) = stalled { qos.user_delay_response_elapsed(conn, elapsed); }
-                        if std::env::var_os("YOODESK_VIDEO_QOS_DIAGNOSTICS").is_some() {
+                        if std::env::var_os("DESK_VIDEO_QOS_DIAGNOSTICS").is_some() {
                             eprintln!("Desk video QoS: conn={conn} fps={} ack_delay_ms={sample:?} stalled_ms={stalled:?}", qos.fps());
                         }
-                        if std::env::var_os("YOODESK_VIDEO_METRICS").is_some() {
+                        if std::env::var_os("DESK_VIDEO_METRICS").is_some() {
                             eprintln!("Desk video metrics: {}", serde_json::json!({
                                 "v": 1, "conn": conn, "fpsTarget": qos.fps(), "encoderTargetKbps": qos.bitrate(),
                                 "atMs": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
@@ -358,7 +358,7 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32, decoding: crat
                         None
                     } else { c.pending.admit_batch(&reservations) };
                     let Some(release_sdk) = credit else {
-                        if std::env::var_os("YOODESK_VIDEO_QOS_DIAGNOSTICS").is_some() {
+                        if std::env::var_os("DESK_VIDEO_QOS_DIAGNOSTICS").is_some() {
                             let (frames, bytes, blocked) = c.pending.usage();
                             eprintln!("Desk video window reject: {}", serde_json::json!({
                                 "atMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),
@@ -425,7 +425,7 @@ pub fn ack_v2(conn: i32, pts: i64) -> i32 {
 }
 
 fn trace_ack_rejection((relation,pending,retired,evictions):(&'static str,usize,usize,u64)) {
-    if std::env::var("YOODESK_MEDIA_V2_DIAGNOSTICS").as_deref()!=Ok("1") {return;}
+    if std::env::var(format!("{}_MEDIA_V2_DIAGNOSTICS", env!("PRODUCT_ID").replace('-', "_"))).as_deref()!=Ok("1") {return;}
     static REPORTS: std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
     let ordinal=REPORTS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
     if ordinal<128 {
@@ -509,9 +509,9 @@ pub fn request_refresh(conn: i32) -> i32 {
         affected.push(id);
     }
     #[cfg(target_os = "linux")]
-    if recently_healthy && std::env::var("YOODESK_ENGINE_DRM_ENABLED").as_deref() == Ok("1") {
+    if recently_healthy && std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1") {
         // 仅已有观众一秒内实收有效帧时标记主动重建；不清除零帧/失败降级状态。
-        librustdesk::yoodesk_drm_note_healthy_client_refresh(display as usize);
+        librustdesk::desk_adapter_drm_note_healthy_client_refresh(display as usize);
     }
     // 先清理所有观众，再唤醒编码器。反过来会把刚产生的新 IDR 误判成旧包而丢掉。
     service.set_option_bool(librustdesk::video_service::OPTION_REQUEST_IDR, true);
@@ -697,9 +697,9 @@ pub fn unsubscribe(conn: i32) -> i32 {
     }
     drop(state);
     #[cfg(target_os = "linux")]
-    if recently_healthy && std::env::var("YOODESK_ENGINE_DRM_ENABLED").as_deref() == Ok("1") {
+    if recently_healthy && std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1") {
         // 已实收新帧的正常退出也不是故障，否则无保留观众的重复连接同样误触发flapping。
-        librustdesk::yoodesk_drm_note_healthy_client_refresh(display as usize);
+        librustdesk::desk_adapter_drm_note_healthy_client_refresh(display as usize);
     }
     // 上游按发送时的连接集合等待ACK；移除订阅不会自动释放该集合。
     // 关闭观众必须走其公开关闭通知，否则每次断连都会等待3秒流控期限，拖住其他观众。
@@ -819,7 +819,7 @@ mod tests {
             if index==2 {assert!(encoder.codec.request_non_reference().unwrap());}
             let video=encoder.encode_to_message(scrap::EncodeInput::YUV(&pixels),index*10).unwrap();
             let mut message=base::message_proto::Message::new();message.set_video_frame(video);
-            let shared=librustdesk::video_service::yoodesk_video_reference_message(message,&encoder);
+            let shared=librustdesk::video_service::desk_adapter_video_reference_message(message,&encoder);
             for (viewer,first) in viewers.iter_mut().zip([100i64,900]) {
                 let picture=super::super::encoded_pictures_from(&shared).unwrap().remove(0);
                 assert!(viewer.accept_video(picture.3,now));

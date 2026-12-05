@@ -73,7 +73,7 @@ fn h264_nal_bytes(data: &[u8]) -> Option<NalCounts> {
 
 impl StreamWire {
     pub fn new(enabled: bool) -> Self { Self {enabled, epoch:0, bootstrap_pts:None,
-        nal_diagnostics: std::env::var_os("YOODESK_H264_NAL_DIAGNOSTICS").map(|_| NalDiagnostics {
+        nal_diagnostics: std::env::var_os(format!("{}_H264_NAL_DIAGNOSTICS", env!("PRODUCT_ID").replace('-', "_"))).map(|_| NalDiagnostics {
             reported:std::time::Instant::now(),frames:0,bytes:0,unknown:0,nal_bytes:[0;32],
             vcl_ref_bytes:[0;4],non_reference_pieces:0,reference_pieces:0})} }
 

@@ -8,14 +8,14 @@ extern "C" {
 
 // Own exactly three independent input surfaces. FFmpeg's NVENC in_ref holds
 // buf[0] until output completes; an application-only reference is writable.
-class YooDeskNvencInputPool {
+class DeskNvencInputPool {
   std::array<AVFrame *, 3> slots_{};
   size_t next_ = 0;
 public:
-  YooDeskNvencInputPool() = default;
-  YooDeskNvencInputPool(const YooDeskNvencInputPool &) = delete;
-  YooDeskNvencInputPool &operator=(const YooDeskNvencInputPool &) = delete;
-  ~YooDeskNvencInputPool() { clear(); }
+  DeskNvencInputPool() = default;
+  DeskNvencInputPool(const DeskNvencInputPool &) = delete;
+  DeskNvencInputPool &operator=(const DeskNvencInputPool &) = delete;
+  ~DeskNvencInputPool() { clear(); }
 
   // Takes ownership of first even on allocation failure, for uniform cleanup.
   bool init(AVFrame *first, const std::function<int(AVFrame *)> &allocate) {

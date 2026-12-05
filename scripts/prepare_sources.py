@@ -32,7 +32,7 @@ def main():
     tree = ROOT / "artifacts/rustdesk-engine-src"
     checkout("rustdesk", tree, ["libs/hbb_common"])
     checkout("hwcodec", ROOT / "deps/hwcodec", ["externals"])
-    environment = dict(os.environ, YOODESK_RUSTDESK_DIR=str(tree))
+    environment = dict(os.environ, DESK_RUSTDESK_DIR=str(tree))
     subprocess.run([sys.executable, str(ROOT / "scripts/build_engine.py"), "--prepare-only"], env=environment, check=True)
     overlay = ROOT / "engine-patches/rustdesk-mfx-local-cstdint.patch"
     apply = ["git", "-C", str(tree), "apply", "--ignore-space-change"]

@@ -1,0 +1,6 @@
+loongarch64-cross-tools.tar.xz https://github.com/YooDesk/desk/releases/download/sysroot-mips64el-loongnix-d10/loongarch64-cross-tools.tar.xz b6b058ab77cf21c806db409d1fb2ad4b43fa23832616216099cf8168274f16b6
+mips-package-mirror https://github.com/YooDesk/desk/releases/download/sysroot-mips64el-loongnix-d10 -
+python-3.13.18-standalone.tar.gz https://github.com/YooDesk/desk/releases/download/sysroot-mips64el-loongnix-d10/python-3.13.18-standalone.tar.gz 126343c54daff4068efc1ac269518d0cc202d57857794948103dd1454e8881be
+qemu-user-static_6.2.dfsg-2ubuntu6_amd64.deb https://github.com/YooDesk/desk/releases/download/sysroot-mips64el-loongnix-d10/qemu-user-static_6.2.dfsg-2ubuntu6_amd64.deb 95e89161615a06c4cc319eeec98ff0057510d775d05336e1ba7c2b86c320bb2a
+sysroot-loong64-sid.tar.xz https://github.com/YooDesk/desk/releases/download/sysroot-mips64el-loongnix-d10/sysroot-loong64-sid.tar.xz 33a1b719f918395c6b954f1297bf9d61a69b292470882d7fd648207457b2c771
+sysroot-mips64el-loongnix.tar.xz https://github.com/YooDesk/desk/releases/download/sysroot-mips64el-loongnix-d10/sysroot-mips64el-loongnix.tar.xz 7ddc16199f5a7bc9d9f44409e93accb425b59736626c7a6a6637aae3066f7b77

@@ -57,7 +57,7 @@ impl Drop for StreamV2 {
     fn drop(&mut self) {
         // Opt-in, bounded metadata only: no identities or payload.
         static REPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if std::env::var("YOODESK_MEDIA_V2_DIAGNOSTICS").as_deref() == Ok("1") &&
+        if std::env::var(format!("{}_MEDIA_V2_DIAGNOSTICS", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1") &&
             REPORTS.try_update(std::sync::atomic::Ordering::Relaxed,
                 std::sync::atomic::Ordering::Relaxed, |n| (n < 128).then_some(n + 1)).is_ok() {
             let (pending,retired,evictions,drained)=self.ledger.ack_counters();
@@ -91,7 +91,7 @@ impl StreamV2 {
             "atUnixMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()}));
     }
     fn trace_fence(&mut self,stage:FenceStage) {
-        if std::env::var("YOODESK_MEDIA_V2_DIAGNOSTICS").as_deref()==Ok("1") {
+        if std::env::var(format!("{}_MEDIA_V2_DIAGNOSTICS", env!("PRODUCT_ID").replace('-', "_"))).as_deref()==Ok("1") {
             self.record_fence_stage(stage,std::time::Instant::now());
         }
     }

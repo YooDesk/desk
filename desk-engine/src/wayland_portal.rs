@@ -1,4 +1,4 @@
-//! YooDesk管理RemoteDesktop授权及持久token，RustDesk只消费已建立的公开PipeWire会话缓存。
+//! Desk管理RemoteDesktop授权及持久token，RustDesk只消费已建立的公开PipeWire会话缓存。
 //! root DRM角色不进入此模块；等待用户授权在专用线程，不占桌面IPC工作线程。
 use dbus::{
     arg::{OwnedFd, PropMap, RefArg, Variant},
@@ -56,8 +56,8 @@ pub(super) fn flags() -> u32 {
 /// 只在本产品用户态Wayland角色使用Portal，DRM profile始终不发起Portal请求。
 pub(super) fn enabled() -> bool {
     std::env::var("RUSTDESK_FORCED_DISPLAY_SERVER").as_deref() == Ok("wayland")
-        && std::env::var_os("YOODESK_ENGINE_NAMESPACE").is_some()
-        && std::env::var("YOODESK_ENGINE_DRM_ENABLED").as_deref() != Ok("1")
+        && std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_"))).is_some()
+        && std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_"))).as_deref() != Ok("1")
 }
 /// 状态查询必须立即返回；失败不会自动重复弹窗，显式重建worker后才再次请求。
 pub(super) fn ready() -> bool {
@@ -78,7 +78,7 @@ pub(super) fn geometry() -> Result<Option<Vec<[i32; 4]>>, String> {
 }
 /// 仅Portal输入复用D-Bus连接；uinput及X11路径不取得该锁。
 pub(super) fn input_io() -> Option<std::sync::MutexGuard<'static, ()>> {
-    (enabled() && std::env::var("YOODESK_ENGINE_USER_UINPUT").as_deref() != Ok("1"))
+    (enabled() && std::env::var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_"))).as_deref() != Ok("1"))
         .then(|| IO.lock().unwrap())
 }
 /// 已授权的Portal剪贴板保持与画面同一session；不读取上游随机目录中的token。
@@ -123,7 +123,7 @@ fn token_path() -> Result<PathBuf, String> {
     }
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("missing graphical HOME")?);
     let service =
-        std::env::var("YOODESK_ENGINE_SERVICE_NAME").map_err(|_| "missing service identity")?;
+        std::env::var(format!("{}_ENGINE_SERVICE_NAME", env!("PRODUCT_ID").replace('-', "_"))).map_err(|_| "missing service identity")?;
     if !home.is_absolute()
         || service.is_empty()
         || service.len() > 80
@@ -397,7 +397,7 @@ fn initialize() -> Result<(), String> {
         None,
         options([(
             "session_handle_token",
-            variant(format!("yoodesk_{}", std::process::id())),
+            variant(format!("{}_{}", env!("PRODUCT_ID").replace('-', "_"), std::process::id())),
         )]),
     )?;
     let path = dbus::Path::new(
@@ -524,11 +524,11 @@ mod tests {
         let conn = Arc::new(SyncConnection::new_session().unwrap());
         std::env::set_var("RUSTDESK_FORCED_DISPLAY_SERVER", "wayland");
         std::env::set_var(
-            "YOODESK_ENGINE_NAMESPACE",
-            "yoodeskDeskEngine-geometry-test",
+            format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_")),
+            "desk-engine-geometry-test",
         );
-        std::env::set_var("YOODESK_ENGINE_DRM_ENABLED", "0");
-        std::env::remove_var("YOODESK_ENGINE_USER_UINPUT");
+        std::env::set_var(format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_")), "0");
+        std::env::remove_var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_")));
         assert!(SESSION
             .set(Session {
                 conn,
@@ -541,7 +541,7 @@ mod tests {
         PHASE.store(2, Ordering::Release);
         std::env::set_var(
             "DBUS_SESSION_BUS_ADDRESS",
-            "unix:path=/nonexistent-yoodesk-portal",
+            "unix:path=/nonexistent-desk-test-portal",
         );
         let capture = scrap::wayland::pipewire::RDP_SESSION_INFO.lock().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -586,7 +586,7 @@ mod tests {
     #[test]
     fn restore_token_rotates_atomically_and_refuses_public_state_file() {
         let dir = std::env::temp_dir().join(format!(
-            "yoodesk-portal-test-{}-{}",
+            "desk-portal-test-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

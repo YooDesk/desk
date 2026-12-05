@@ -3,7 +3,7 @@
 # AOM 1.0 cannot supply its realtime AV1 encoder controls.
 set -euo pipefail
 root="$1"
-tools=/opt/yoodesk-tools
+tools=/opt/component-tools
 libdir="$root/usr/lib/mips64el-linux-gnuabi64"
 if [[ -f "$root/.aom-static-3.14.1" && -s "$libdir/libaom.a" ]]; then
     exit 0

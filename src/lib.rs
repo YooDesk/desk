@@ -1,4 +1,4 @@
-//! YooDesk WebService：独立的局域网业务进程与 desk 被控端接入。
+//! WebService：独立的局域网业务进程与 desk 被控端接入。
 //!
 //! 设计入口见 `docs/design/04-webservice.md` 与 `docs/design/10-revision-v2.md`。
 //! 本 crate 不验证 Gateway JWT、不连接云端账号库，没有 Gateway/Connector 也能独立提供本机服务。

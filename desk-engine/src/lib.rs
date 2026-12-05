@@ -1,4 +1,4 @@
-//! YooDesk desk engine：把 RustDesk 的端侧能力封装成一个小而稳定的 C ABI。
+//! Desk desk engine：把 RustDesk 的端侧能力封装成一个小而稳定的 C ABI。
 //!
 //! 设计约束：
 //! - **传输/鉴权/UI 不属于本 crate**：这里只产出桌面采集、H.264 编码、输入注入、
@@ -186,7 +186,7 @@ pub extern "C" fn yd_engine_init() -> c_int {
     #[cfg(windows)]
     unsafe { winapi::um::shellscalingapi::SetProcessDpiAwareness(2); }
     // 只标记本宿主的编码服务；正常SWITCH不应被上游通用service循环计入故障退避。
-    std::env::set_var("YOODESK_EMBEDDED_ENGINE", "1");
+    std::env::set_var("DESK_EMBEDDED_ENGINE", "1");
     // 依赖树的 log 与宿主 tracing 分离；初始化一次，真实采集失败不能静默消失。
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
         .try_init();
@@ -197,7 +197,7 @@ pub extern "C" fn yd_engine_init() -> c_int {
         if privileged::configure_namespace().is_err() {
             return YD_ERR_STATE;
         }
-        if std::env::var_os("YOODESK_ENGINE_NAMESPACE").is_some()
+        if std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_"))).is_some()
             && unsafe { hbb_common::libc::geteuid() } == 0
         {
             return YD_ERR_STATE;
@@ -308,7 +308,7 @@ fn subscribe_with_codecs(display: i32, conn: i32, fps: u32, bitrate: u32, decodi
             macos_request_input();
         } else if !librustdesk::platform::is_can_screen_recording(false) {
             // Foreground standalone WebService has no Aqua worker startup hook.
-            if std::env::var_os("YOODESK_MACOS_AQUA_WORKER").is_none() {
+            if std::env::var_os(format!("{}_MACOS_AQUA_WORKER", env!("PRODUCT_ID").replace('-', "_"))).is_none() {
                 macos_request_permissions();
             }
             return -3;

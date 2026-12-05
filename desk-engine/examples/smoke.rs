@@ -2,7 +2,7 @@
 //!
 //! 运行：`cargo run --release --example smoke`
 
-use yoodesk_desk_engine::rust_api;
+use desk_engine::rust_api;
 
 fn init_logging() {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))

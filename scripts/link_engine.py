@@ -2,7 +2,7 @@
 
 Cargo cannot read an environment variable in a path dependency, so this script
 materialises `../artifacts/rustdesk-engine-src` as a directory junction (Windows) or symlink
-(Unix) pointing at the checkout named by `YOODESK_RUSTDESK_DIR` (default `../rustdesk`).
+(Unix) pointing at the checkout named by `DESK_RUSTDESK_DIR` (default `../rustdesk`).
 
 It also verifies the engine patch is applied; without it the endpoint services are not
 reachable from an embedding crate and the build fails with `module is private`.
@@ -21,7 +21,7 @@ MARKER = "PublicService"
 
 
 def rustdesk_dir() -> pathlib.Path:
-    configured = os.environ.get("YOODESK_RUSTDESK_DIR")
+    configured = os.environ.get("DESK_RUSTDESK_DIR")
     if configured:
         return pathlib.Path(configured).resolve()
     return (ROOT / "deps/rustdesk").resolve()
@@ -56,7 +56,7 @@ def main() -> int:
     tree = rustdesk_dir()
     if not (tree / "Cargo.toml").exists():
         print(f"RustDesk tree not found: {tree}", file=sys.stderr)
-        print("Set YOODESK_RUSTDESK_DIR to the checkout, or place it at ../rustdesk")
+        print("Set DESK_RUSTDESK_DIR to the checkout, or place it at ../rustdesk")
         return 1
     if not patch_applied(tree):
         print(

@@ -71,6 +71,8 @@ def prepare():
         patch_nvenc_reference(tree)
         from patch_ram_keyframe import patch_hwcodec as patch_ram_keyframe
         patch_ram_keyframe(tree)
+        if sys.platform == "win32":
+            remap_windows_codec_sources(tree)
         if sys.platform == "darwin":
             build_file = tree / "build.rs"
             text = build_file.read_text(encoding="utf-8")
@@ -85,6 +87,28 @@ def prepare():
             target_file.parent.mkdir(parents=True, exist_ok=True)
             copy_changed(source_file, target_file)
     print(f"hwcodec {commit} prepared at {destination}")
+
+
+def remap_windows_codec_sources(tree):
+    samples = Path("externals/Video_Codec_SDK_12.1.14/Samples/NvCodec")
+    sources = (
+        Path("cpp/amf/amf_decode.cpp"),
+        Path("cpp/nv/nv_encode.cpp"),
+        Path("cpp/nv/nv_decode.cpp"),
+        Path("cpp/mfx/mfx_encode.cpp"),
+        Path("cpp/mfx/mfx_decode.cpp"),
+        Path("cpp/common/platform/win/win.cpp"),
+        samples / "NvEncoder/NvEncoder.cpp",
+        samples / "NvEncoder/NvEncoderD3D11.cpp",
+        samples / "NvDecoder/NvDecoder.cpp",
+        samples / "NvDecoder/NvDecoder.h",
+    )
+    for relative in sources:
+        source = tree / relative
+        data = source.read_bytes()
+        bom = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
+        directive = f'#line 1 "hwcodec/{relative.as_posix()}"\n'.encode("ascii")
+        source.write_bytes(bom + directive + data[len(bom):])
 
 
 def patch_vram_stage_diagnostics(tree):
@@ -103,7 +127,7 @@ def patch_vram_stage_diagnostics(tree):
     auto encoding_started = util::now();
     int result = do_encode(callback, obj, ms);
     auto encoding_ms = util::elapsed_ms(encoding_started);
-    if (std::getenv("YOODESK_VIDEO_PIPELINE_DIAGNOSTICS") && conversion_ms + encoding_ms >= 5) {
+    if (std::getenv("DESK_VIDEO_PIPELINE_DIAGNOSTICS") && conversion_ms + encoding_ms >= 5) {
       LOG_INFO(std::string("VRAM slow frame: conversion_ms=") + std::to_string(conversion_ms) +
                " encoding_ms=" + std::to_string(encoding_ms));
     }
@@ -168,7 +192,7 @@ def patch_nvenc_filler_bandwidth(tree):
   }
   // Explicit experiment only. Actual reference headers and decode tests decide
   // whether this device can use discardable pictures; accepting an option is not proof.
-  const char *nonref = std::getenv("YOODESK_NVENC_NONREF_P");
+  const char *nonref = std::getenv("DESK_ENGINE_NVENC_NONREF_P");
   if (name == "h264_nvenc" && nonref && strcmp(nonref, "1") == 0 &&
       av_opt_set_int(c->priv_data, "nonref_p", 1, 0) < 0) {
     LOG_ERROR(std::string("NVENC non-reference P option unavailable"));

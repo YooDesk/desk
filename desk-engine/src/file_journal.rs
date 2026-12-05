@@ -1,4 +1,5 @@
 //! 用户 worker 的未提交上传恢复清单；只检查本用户、本服务已记录的目录。
+use crate::endpoint::TRANSFER_DIRECTORY_PREFIX;
 use serde_json::{json, Value};
 use std::{
     io,
@@ -26,7 +27,7 @@ impl Drop for Lease {
 }
 // 服务名只能由已认证父环境提供；临时清单根使用与公开文件 API 相同的内部路径禁用前缀。
 fn directory() -> io::Result<Option<PathBuf>> {
-    let Some(name) = std::env::var_os("YOODESK_ENGINE_SERVICE_NAME") else {
+    let Some(name) = std::env::var_os(format!("{}_ENGINE_SERVICE_NAME", env!("PRODUCT_ID").replace('-', "_"))) else {
         return Ok(None);
     };
     let name = name
@@ -58,7 +59,7 @@ fn directory() -> io::Result<Option<PathBuf>> {
     if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & unsafe_mode != 0 {
         return Err(io::Error::other("untrusted user runtime"));
     }
-    let product = runtime.join(format!(".yoodesk-transfer-{}", env!("PRODUCT_ID")));
+    let product = runtime.join(TRANSFER_DIRECTORY_PREFIX.trim_end_matches('-'));
     let service = product.join(name);
     for path in [&product, &service] {
         match std::fs::create_dir(path) {
@@ -95,7 +96,7 @@ fn remove_temporary(path: &Path, dev: u64, ino: u64) -> io::Result<()> {
         .map_err(io::Error::other)?
         .as_nanos();
     let tomb = path.with_file_name(format!(
-        ".yoodesk-transfer-cleanup-{}-{nonce}",
+        "{TRANSFER_DIRECTORY_PREFIX}cleanup-{}-{nonce}",
         std::process::id()
     ));
     #[cfg(target_os = "macos")]
@@ -219,7 +220,7 @@ pub(crate) fn recover() -> io::Result<()> {
         );
         if !temporary.is_absolute()
             || temporary.file_name().and_then(|s| s.to_str())
-                != Some(format!(".yoodesk-transfer-{conn}-{id}").as_str())
+                != Some(format!("{TRANSFER_DIRECTORY_PREFIX}{conn}-{id}").as_str())
         {
             return Err(io::Error::other("invalid recorded temporary path"));
         }

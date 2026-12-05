@@ -19,7 +19,7 @@ const config = JSON.parse(await readFile(configPath, "utf8"));
 const cert = new X509Certificate(await readFile(config.certificate));
 const credential = (await readFile(config.access_key_file, "utf8")).trim();
 const base = `${config.public_origin}/${config.product_id}/webclient/`;
-const prefix = "yoodesk-stability-" + randomUUID();
+const prefix = `${config.product_id}-stability-${randomUUID()}`;
 const cycles = Number(cyclesArg);
 assert.ok(
   Number.isInteger(cycles) && cycles >= 1 && cycles <= 100,
@@ -42,7 +42,7 @@ const binary =
     : `/opt/${config.product_id}/web-service/${service}/web-service`;
 const report = {
   label,
-  sourceCommit: process.env.YOODESK_TEST_SOURCE_REVISION || "working-tree",
+  sourceCommit: process.env.DESK_STABILITY_SOURCE_REVISION || "working-tree",
   started: new Date().toISOString(),
   cycles: 0,
   abruptCloses: 0,
@@ -67,7 +67,7 @@ report.binarySha256 = createHash("sha256")
   .digest("hex");
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const { chromium } = await import(
-  process.env.YOODESK_PLAYWRIGHT_MODULE || "playwright"
+  process.env.DESK_STABILITY_PLAYWRIGHT_MODULE || "playwright"
 );
 const pin = createHash("sha256")
   .update(cert.publicKey.export({ type: "spki", format: "der" }))
@@ -78,7 +78,7 @@ const browser = await chromium.launch({
 });
 const clients = [];
 const paths = new Set();
-const fixtureDir = process.env.YOODESK_STABILITY_FIXTURE_DIR;
+const fixtureDir = process.env.DESK_STABILITY_FIXTURE_DIR;
 let fixtureSequence = Date.now();
 async function fixture(op, value) {
   const seq = ++fixtureSequence,
@@ -139,8 +139,8 @@ async function resources() {
         const value = (key) =>
           values.find((v) => v.startsWith(key + "="))?.slice(key.length + 1);
         backend = {
-          service: value("YOODESK_ENGINE_SERVICE_NAME"),
-          drm: value("YOODESK_ENGINE_DRM_ENABLED"),
+          service: value(`${config.product_id.replaceAll("-", "_")}_ENGINE_SERVICE_NAME`),
+          drm: value(`${config.product_id.replaceAll("-", "_")}_ENGINE_DRM_ENABLED`),
           displayServer: value("RUSTDESK_FORCED_DISPLAY_SERVER"),
         };
       }
@@ -166,7 +166,7 @@ async function client(existingContext, authenticate = true) {
   clients.push(c);
   page.on("pageerror", (e) => report.errors.push(e.message));
   await page.route("**/clipboard/", (r) =>
-    r.request().method() === "GET" && !r.request().headers()["x-yoodesk-probe"]
+    r.request().method() === "GET" && !r.request().headers()["x-desk-stability-probe"]
       ? r.fulfill({
           status: 200,
           contentType: "application/json",
@@ -192,21 +192,21 @@ async function client(existingContext, authenticate = true) {
   }
   try {
     await page.waitForFunction(
-      () => window.__yoodeskDesk?.decodedFrames >= 1,
+      () => window[document.documentElement.dataset.productId + '-desk-diagnostics']?.decodedFrames >= 1,
       null,
       { timeout: 30000 },
     );
   } catch (e) {
-    c.id = await page.evaluate(() => window.__yoodeskDesk?.sessionId);
+    c.id = await page.evaluate(() => window[document.documentElement.dataset.productId + '-desk-diagnostics']?.sessionId);
     const diagnostic = await page.evaluate(() => ({
       message: document.getElementById("message").textContent,
       status: document.getElementById("status").dataset.state,
-      frames: window.__yoodeskDesk?.decodedFrames,
+      frames: window[document.documentElement.dataset.productId + '-desk-diagnostics']?.decodedFrames,
     }));
     throw Error("first frame: " + JSON.stringify(diagnostic));
   }
   report.firstFrameMs.push(Date.now() - started);
-  c.id = await page.evaluate(() => window.__yoodeskDesk.sessionId);
+  c.id = await page.evaluate(() => window[document.documentElement.dataset.productId + '-desk-diagnostics'].sessionId);
   assert.ok(c.id);
   return c;
 }
@@ -219,7 +219,7 @@ async function request(c, suffix, body, method = "POST", expected = 200) {
       const r = await fetch(base + `desk/api/v2/sessions/${id}/` + suffix, {
         method,
         headers: {
-          "X-YooDesk-Probe": "1",
+          "X-Desk-Stability-Probe": "1",
           "Content-Type": "application/json",
           "X-CSRF-Token": v.csrf_token,
           "X-Access-Instance": meta.headers.get("x-access-instance"),
@@ -518,7 +518,7 @@ try {
     () =>
       anchor.page
         .evaluate(() => {
-          const d = window.__yoodeskDesk;
+          const d = window[document.documentElement.dataset.productId + '-desk-diagnostics'];
           return {
             at: Date.now(),
             fps: d.fps,
@@ -547,7 +547,7 @@ try {
         await close(c, n % 2 === 1);
         report.cycles++;
         const active = await anchor.page.evaluate(() => ({
-          frames: window.__yoodeskDesk.decodedFrames,
+          frames: window[document.documentElement.dataset.productId + '-desk-diagnostics'].decodedFrames,
           state: document.getElementById("status").dataset.state,
         }));
         assert.equal(active.state, "active");

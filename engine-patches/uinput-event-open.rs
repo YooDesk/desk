@@ -35,7 +35,7 @@ mod tests {
     #[test]
     fn waits_for_device_creation_and_returns_other_errors_immediately() {
         let dir = std::env::temp_dir().join(format!(
-            "yoodesk-event-{}-{}",
+            "desk-uinput-event-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

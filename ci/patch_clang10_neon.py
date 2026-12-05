@@ -15,19 +15,19 @@ if fixed:
     header.write_text(''.join(lines),encoding='utf-8')
 print(f'LLVM 10 signed NEON lane macro corrections: {fixed}',flush=True)
 probe='''#include <arm_neon.h>
-int32x4_t yoodesk_dotprod_probe(int32x4_t a, int8x16_t b, int8x8_t filter) {
+int32x4_t neon_dotprod_probe(int32x4_t a, int8x16_t b, int8x8_t filter) {
     return vdotq_lane_s32(a, b, filter, 0);
 }
-int32x4_t yoodesk_dotprod_q_probe(int32x4_t a, int8x16_t b, int8x16_t filter) {
+int32x4_t neon_dotprod_q_probe(int32x4_t a, int8x16_t b, int8x16_t filter) {
     return vdotq_laneq_s32(a, b, filter, 0);
 }
-int32x2_t yoodesk_dotprod_half_probe(int32x2_t a, int8x8_t b, int8x8_t filter) {
+int32x2_t neon_dotprod_half_probe(int32x2_t a, int8x8_t b, int8x8_t filter) {
     return vdot_lane_s32(a, b, filter, 0);
 }
-int32x2_t yoodesk_dotprod_half_q_probe(int32x2_t a, int8x8_t b, int8x16_t filter) {
+int32x2_t neon_dotprod_half_q_probe(int32x2_t a, int8x8_t b, int8x16_t filter) {
     return vdot_laneq_s32(a, b, filter, 0);
 }
 '''
 subprocess.run(['clang-10','-march=armv8.2-a+dotprod','-flax-vector-conversions=none',
-                '-Werror','-x','c','-c','-o','/tmp/yoodesk-neon-probe.o','-'],
+                '-Werror','-x','c','-c','-o','/tmp/component-neon-probe.o','-'],
                input=probe,text=True,check=True)

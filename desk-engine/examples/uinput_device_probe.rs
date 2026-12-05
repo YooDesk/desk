@@ -10,9 +10,9 @@ fn main() {
             env!("PRODUCT_ID"),
             std::process::id()
         );
-        std::env::set_var("YOODESK_ENGINE_NAMESPACE", &namespace);
-        std::env::set_var("YOODESK_ENGINE_HELPER_UID", "1000");
-        std::env::set_var("YOODESK_ENGINE_HELPER_DRM_PROBE_ONLY", "1");
+        std::env::set_var(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_")), &namespace);
+        std::env::set_var(format!("{}_ENGINE_HELPER_UID", env!("PRODUCT_ID").replace('-', "_")), "1000");
+        std::env::set_var(format!("{}_ENGINE_HELPER_DRM_PROBE_ONLY", env!("PRODUCT_ID").replace('-', "_")), "1");
         extern "C" {
             fn yd_engine_linux_privileged_init(uid: u32, gid: u32) -> i32;
         }
@@ -28,7 +28,7 @@ fn main() {
         );
         return;
     }
-    use yoodesk_desk_engine::{
+    use desk_engine::{
         rust_api, yd_engine_key, yd_engine_mouse, yd_engine_set_input_enabled,
     };
     assert_ne!(
@@ -41,9 +41,9 @@ fn main() {
         env!("PRODUCT_ID"),
         std::process::id()
     );
-    std::env::set_var("YOODESK_ENGINE_NAMESPACE", &namespace);
-    std::env::set_var("YOODESK_ENGINE_USER_UINPUT", "1");
-    std::env::set_var("YOODESK_ENGINE_DRM_ENABLED", "0");
+    std::env::set_var(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_")), &namespace);
+    std::env::set_var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_")), "1");
+    std::env::set_var(format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_")), "0");
     std::env::set_var("RUSTDESK_FORCED_DISPLAY_SERVER", "x11");
     assert_eq!(rust_api::init(), 0);
     let displays = rust_api::displays();
@@ -51,11 +51,11 @@ fn main() {
     assert!(width > 0 && height > 0);
     // X11 仅作为当前 VM 的真实位置观测器；此处主动安装并使用的底层是成熟 uinput。
     let target = (
-        std::env::var("YOODESK_UINPUT_PROBE_X")
+        std::env::var("DESK_TEST_UINPUT_PROBE_X")
             .ok()
             .and_then(|v| v.parse::<i32>().ok())
             .unwrap_or(x + width as i32 / 3),
-        std::env::var("YOODESK_UINPUT_PROBE_Y")
+        std::env::var("DESK_TEST_UINPUT_PROBE_Y")
             .ok()
             .and_then(|v| v.parse::<i32>().ok())
             .unwrap_or(y + height as i32 / 3),
@@ -100,7 +100,7 @@ fn main() {
             > actual.0,
         "relative device must move real pointer"
     );
-    if std::env::var_os("YOODESK_UINPUT_PROBE_X").is_some() {
+    if std::env::var_os("DESK_TEST_UINPUT_PROBE_X").is_some() {
         // 仅测试夹具明确放置观察窗口时才发送按钮/轮和回车，避免点到用户窗口。
         assert_eq!(yd_engine_mouse(9, 0, 0), 0);
         assert_eq!(yd_engine_mouse(10, 0, 0), 0);

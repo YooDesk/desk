@@ -1,13 +1,13 @@
 [package]
-name = "yoodesk-desk"
+name = "desk-plugin"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "YooDesk desk: independent native plugin architecture"
+description = "Desk native plugin"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
-name = "yoodesk_desk"
+name = "desk_plugin"
 path = "src/lib.rs"
 
 [dependencies]
@@ -87,6 +87,7 @@ desk-engine = []
 [build-dependencies]
 protobuf-codegen = "3.7"
 serde_json = "1"
+sha2 = "0.10"
 
 [dev-dependencies]
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }

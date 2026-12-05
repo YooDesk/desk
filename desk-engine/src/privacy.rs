@@ -135,7 +135,7 @@ struct Screen {
 }
 impl Screen {
     unsafe fn new() -> Result<Self, String> {
-        let class = wide("DeskPrivacyWindow");
+        let class = wide(concat!(env!("PRODUCT_ID"), "-desk-privacy-window"));
         let module = GetModuleHandleW(ptr::null());
         let wc = WNDCLASSW {
             style: 0,

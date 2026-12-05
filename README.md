@@ -1,4 +1,4 @@
-# YooDesk desk
+# desk
 
 RustDesk 桌面、音视频、输入、剪贴板、文件和聊天；保留 Windows 会话 worker 与 Linux DRM/Portal/uinput worker。
 
@@ -12,7 +12,7 @@ webservice 在运行时加载本库，转发 HTTP/WebSocket；本仓库不依赖
 Linux x64/arm64 的原生代码及依赖在 Ubuntu 18.04 中编译，发布包验证 glibc <= 2.27。
 龙芯旧世界 `linux-loong64-oldworld` 使用 ABI 1.0 和 glibc 2.28，与现有新世界产物独立；工具链与验证说明见 [平台构建说明](docs/ci-platforms.md)。
 macOS 在对应架构的原生 runner 上构建，只允许链接 Apple 系统框架。
-只有全部平台成功才发布最新 Release。每个平台产物为 `yoodesk-desk-<platform>.zip`
+只有全部平台成功才发布最新 Release。每个平台产物为 `<product-id>-desk-<platform>.zip`
 及 `.sha256`，包含动态库、`plugin.json`、浏览器 JS/WASM 和相应运行附件/许可证。
 webservice 流水线通过公共 Release API 下载这些产物，不需要额外 PAT。
 
@@ -27,7 +27,7 @@ python ci/package.py desk --platform linux-x64
 
 原生依赖先用 `python scripts/prepare_sources.py` 准备锁定 RustDesk/hwcodec 与适配，
 再按 workflow 安装 LLVM、vcpkg 和媒体依赖，执行 `python scripts/build_engine.py`。
-`YOODESK_DESK_ENGINE_LIB_DIR` 必须指向独立引擎的 `target/<target>/release`。
+`DESK_ENGINE_LIB_DIR` 必须指向独立引擎的 `target/<target>/release`。
 本库含 RustDesk，按 AGPL-3.0 分发；不编译 Flutter/Sciter 官方 UI。
 
 ## Hardware video and high refresh rates
@@ -48,8 +48,8 @@ remain authoritative across fallback.
 Set `fps` to a value in `1..=144` in the WebService configuration. This is a
 target, not a claim about capture, encoder, display, or viewer throughput.
 Existing explicit configuration and the default 20 FPS are preserved.
-`YOODESK_VIDEO_PIPELINE_DIAGNOSTICS=1` logs actual captured/encoded FPS and stage
-times. `YOODESK_VIDEO_ENCODER=software` selects the software diagnostic path.
+`DESK_VIDEO_PIPELINE_DIAGNOSTICS=1` logs actual captured/encoded FPS and stage
+times. `DESK_VIDEO_ENCODER=software` selects the software diagnostic path.
 
 Native dependencies follow the pinned RustDesk workflow's vcpkg manifest and
 static target triplets. CI uses a new native-video cache generation and audits
@@ -82,7 +82,7 @@ webservice 宿主，本仓库不写系统目录。
 ```sh
 python3 scripts/prepare_sources.py
 python3 scripts/build_engine.py     # 生成 native-static-libs.txt
-YOODESK_DESK_ENGINE_LIB_DIR="$PWD/desk-engine/target/aarch64-apple-darwin/release" \
+DESK_ENGINE_LIB_DIR="$PWD/desk-engine/target/aarch64-apple-darwin/release" \
   cargo build --locked --release --lib --target aarch64-apple-darwin
 python3 ci/package.py desk --platform macos-arm64
 ```
@@ -95,9 +95,9 @@ Homebrew 等非系统动态库、带构建 rpath 或架构不符的镜像。
 Manually dispatch `.github/workflows/build-android.yml` after committing source changes.
 The workflow runs component unit tests, cross-compiles with NDK 26.1.10909125 / API 24,
 checks ARM64, shared Bionic dependencies and 16 KiB load alignment, and publishes
-`yoodesk-desk-android-arm64.zip` plus SHA256 in `android-v0.1.0-ci.<run>`.
+`<product-id>-desk-android-arm64.zip` plus SHA256 in `android-v0.1.0-ci.<run>`.
 These releases do not replace the latest desktop release. Build order is Connector,
-Desk, SSH, RDP, VNC, WebService, then `yoodeskclient`'s Android workflow; the installer pins all six
+Desk, SSH, RDP, VNC, WebService, then `client`'s Android workflow; the installer pins all six
 complete Android releases and their commit IDs before packaging.
 
 The Android APK loads Desk, SSH, RDP and VNC plugins. Gateway retains its existing server builds and has no Android workflow.

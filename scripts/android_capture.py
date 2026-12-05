@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-linux-android"
 API = 24
 
-def build_rustdesk_capture(clang, target_dir, env, vcpkg):
+def build_rustdesk_capture(clang, target_dir, env, vcpkg, soname, product):
     """编译锁定的 RustDesk Android 采集与 JNI 库；不触碰原始子模块。"""
     from prepare_sources import checkout
     locked = next(repo["commit"] for repo in json.loads(
@@ -43,7 +43,8 @@ def build_rustdesk_capture(clang, target_dir, env, vcpkg):
     cache = target_dir.parent
     installed = cache / "vcpkg-installed"
     libraries = installed / "arm64-android"
-    env = dict(env, VCPKG_INSTALLED_ROOT=str(installed),
+    env = dict(env, PRODUCT_ID=product.id, PRODUCT_DISPLAY_NAME=product.name,
+               VCPKG_INSTALLED_ROOT=str(installed),
                SODIUM_LIB_DIR=str(libraries / "lib"),
                AARCH64_LINUX_ANDROID_OPENSSL_DIR=str(libraries),
                AARCH64_LINUX_ANDROID_OPENSSL_STATIC="1")
@@ -76,12 +77,13 @@ def build_rustdesk_capture(clang, target_dir, env, vcpkg):
     if source.count(hook) != 1:
         raise ValueError("Locked RustDesk video callback no longer matches Android sink hook")
     sink = (ROOT / "engine-patches/android-frame-sink.rs").read_text(encoding="utf-8")
-    patched = source.replace(hook, f"            if !yoodesk_android_video(data, len) {{\n{hook}\n            }}")
+    patched = source.replace(hook, f"            if !forward_android_frame(data, len) {{\n{hook}\n            }}")
     try:
         ffi.write_bytes((patched + "\n" + sink).encode("utf-8"))
         subprocess.run(["cargo", "rustc", "--locked", "--release", "--target", TARGET,
                         "--target-dir", str(target_dir), "-p", "scrap", "--lib",
-                        "--crate-type", "cdylib", "--", "-C", "link-arg=-lc++abi"],
+                        "--crate-type", "cdylib", "--", "-C", "link-arg=-lc++abi",
+                        "-C", f"link-arg=-Wl,-soname,{soname}"],
                        cwd=tree, env=env, check=True)
     finally:
         ffi.write_bytes(original)

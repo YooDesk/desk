@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {enableUdpClock} from './udp_clock.mjs';
 import {createUdpRecoveryTrace} from './udp_recovery_trace.mjs';
 
-export async function createIceProxy({recoveryDiagnostics=process.env.YOODESK_SCTP_RECOVERY_DIAGNOSTICS!==undefined,
+export async function createIceProxy({recoveryDiagnostics=process.env.SCTP_RECOVERY_DIAGNOSTICS!==undefined,
   turnTargetPort,pacingGroup}={}) {
   assert(turnTargetPort===undefined||Number.isInteger(turnTargetPort)&&turnTargetPort>0&&turnTargetPort<=65535,
     'invalid fixture TURN target port');

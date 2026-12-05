@@ -9669,7 +9669,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "yoodesk-desk-engine"
+name = "desk-engine"
 version = "0.1.0"
 dependencies = [
  "arboard",

@@ -7,8 +7,10 @@ the static library that `build.rs` links.
 """
 from __future__ import annotations
 
-import os
+import hashlib
+import importlib.util
 import json
+import os
 import pathlib
 import re
 import shlex
@@ -21,6 +23,13 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 PATCH = ROOT / "engine-patches" / "rustdesk-1.5.1-engine.patch"
 
 
+def load_product():
+    spec = importlib.util.spec_from_file_location("shared_product", ROOT / "frontend/python/product.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Product.load()
+
+
 def native_link_flags(line: str) -> str | None:
     """Read rustc's link note even when a runner forces ANSI-colored output."""
     plain = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
@@ -29,7 +38,7 @@ def native_link_flags(line: str) -> str | None:
 
 
 def rustdesk_dir() -> pathlib.Path:
-    configured = os.environ.get("YOODESK_RUSTDESK_DIR")
+    configured = os.environ.get("DESK_RUSTDESK_DIR")
     linked = ROOT / "artifacts/rustdesk-engine-src"
     base = pathlib.Path(configured) if configured else linked if linked.exists() else ROOT / "deps/rustdesk"
     return base.resolve()
@@ -48,11 +57,23 @@ def library_deps() -> dict[str, str]:
     }
 
 
+def remap_source_paths(env: dict[str, str], tree: pathlib.Path) -> None:
+    encoded = env.get("CARGO_ENCODED_RUSTFLAGS")
+    if encoded is None:
+        flags = env.get("RUSTFLAGS", "").split()
+    else:
+        flags = encoded.split("\x1f") if encoded else []
+    for directory, name in ((ROOT, "desk"), (tree, "rustdesk")):
+        for prefix in dict.fromkeys((str(directory), directory.as_posix())):
+            flags.append(f"--remap-path-prefix={prefix}=/src/{name}")
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+
+
 def main() -> int:
     tree = rustdesk_dir()
     if not (tree / "Cargo.toml").exists():
         print(f"RustDesk tree not found: {tree}", file=sys.stderr)
-        print("Set YOODESK_RUSTDESK_DIR or place the checkout at ../rustdesk", file=sys.stderr)
+        print("Set DESK_RUSTDESK_DIR or prepare the pinned engine source tree", file=sys.stderr)
         return 1
 
     applied = subprocess.run(["git", "-C", str(tree), "apply", "--reverse", "--check", "--ignore-space-change", str(PATCH)], capture_output=True).returncode == 0
@@ -112,10 +133,10 @@ def main() -> int:
     # Included in vcpkg's port ABI: rebuild native FFmpeg instead of restoring the
     # earlier software-only/native-codec caches under an unchanged port hash.
     port = tree / "res/vcpkg/ffmpeg/portfile.cmake"
-    native_revision = "# YooDesk native video ABI: hardware-first-144-v2\n"
+    native_revision = "# Desk native video ABI: hardware-first-144-v2\n"
     port_text = port.read_text(encoding="utf-8")
-    normalized = ''.join(line for line in port_text.splitlines(keepends=True) if not line.startswith("# YooDesk native video ABI:"))
-    native_patch = "patch/yoodesk-nvenc-zero-reorder-vui.patch"
+    normalized = ''.join(line for line in port_text.splitlines(keepends=True) if not line.startswith("# Desk native video ABI:"))
+    native_patch = "patch/desk-nvenc-zero-reorder-vui.patch"
     if native_patch not in normalized:
         anchor = "    patch/0015-fix-hybrid-mp4-finalization.patch\n"
         if normalized.count(anchor) != 1:
@@ -141,7 +162,7 @@ def main() -> int:
         # The DRM capture runtime needs libdrm >= 2.4.99 (drmModeFB2). The
         # Loongson 2K mips64el systems ship 2.4.97, so that backend is not
         # built for them; X11 and Wayland capture are unaffected.
-        if os.environ.get("YOODESK_SKIP_DRMTAP") != "1":
+        if os.environ.get("DESK_SKIP_DRMTAP") != "1":
             prepare(tree, ROOT / "target" / "release")
         audio_patch = PATCH.parent / "rustdesk-default-audio-monitor.patch"
         audio_source = tree / "src" / "platform" / "linux.rs"
@@ -174,22 +195,18 @@ def main() -> int:
     if "--prepare-only" in sys.argv:
         return 0
 
-    env = dict(os.environ)
+    product = load_product()
+    brand_inputs = product.inputs()
+    env = dict(os.environ, DESK_ENGINE_PRODUCT_ID=product.id)
     # libsodium-sys links statically by default; SODIUM_STATIC is a fatal deprecated option.
     env.pop("SODIUM_STATIC", None)
     env.pop("SODIUM_SHARED", None)
-    if sys.platform == "linux":
-        product = "yoodesk"
-        if env.get("PRODUCT_BRAND_FILE"):
-            product = json.loads(pathlib.Path(env["PRODUCT_BRAND_FILE"]).read_text(encoding="utf-8"))["product_id"]
-        if not product or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789-" for char in product):
-            raise ValueError("invalid product_id for trusted DRM library path")
-        env["YOODESK_DRMTAP_PATH"] = f"/usr/lib/{product}/libdrmtap.so.0"
     for key, value in library_deps().items():
         if value:
             env[key] = value
     if os.name == "nt":
         env.setdefault("RUSTFLAGS", "-C target-feature=+crt-static")
+        remap_source_paths(env, tree)
 
     # 先获取锁定源码，再应用原生低延迟/Linux FFmpeg 补丁，避免复用旧原生产物。
     subprocess.run([sys.executable, str(ROOT / "scripts" / "patch_hwcodec.py")], env=env, check=True)
@@ -202,7 +219,7 @@ def main() -> int:
     subprocess.run([sys.executable, str(ROOT / "scripts" / "prepare_ring.py")], env=env, check=True)
     subprocess.run([sys.executable, str(ROOT / "scripts" / "prepare_mozjpeg.py")], env=env, check=True)
     fetch = ["cargo", "fetch", "--locked"]
-    if os.name == "nt" or sys.platform == "darwin" or env.get("YOODESK_OLDWORLD_TOOLS"):
+    if os.name == "nt" or sys.platform == "darwin" or env.get("OLDWORLD_TOOLS"):
         target = env.get("CARGO_BUILD_TARGET")
         if not target:
             info = subprocess.check_output(["rustc", "-vV"], env=env, text=True)
@@ -223,7 +240,7 @@ def main() -> int:
         command += ["--", "--print", "native-static-libs"]
     else:
         command = ["cargo", "build", "--release", "--locked"]
-    command.extend(shlex.split(os.environ.get("YOODESK_ENGINE_CARGO_ARGS", "")))
+    command.extend(shlex.split(os.environ.get("DESK_ENGINE_CARGO_ARGS", "")))
     print("running:", " ".join(command))
     flags = []
     if sys.platform == "darwin":
@@ -243,11 +260,19 @@ def main() -> int:
     output = ROOT / "desk-engine" / "target"
     if target := env.get("CARGO_BUILD_TARGET"):
         output /= target
-    library = output / "release" / ("yoodesk_desk_engine.lib" if os.name == "nt" else "libyoodesk_desk_engine.a")
+    library = output / "release" / ("desk_engine.lib" if os.name == "nt" else "libdesk_engine.a")
     if sys.platform == "darwin":
         if len(flags) != 1:
             raise RuntimeError("rustc did not report the macOS Desk static library link flags")
         library.with_name("native-static-libs.txt").write_text(flags[0] + "\n", encoding="utf-8")
+    with library.open("rb") as stream:
+        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+    if product.inputs() != brand_inputs:
+        raise RuntimeError("Desk engine brand inputs changed during the build")
+    library.with_suffix(library.suffix + ".brand.json").write_text(
+        json.dumps({"product_id": product.id, "brand_inputs": brand_inputs, "sha256": checksum}) + "\n",
+        encoding="utf-8",
+    )
     print(f"built {library} ({library.stat().st_size} bytes)")
     return 0
 

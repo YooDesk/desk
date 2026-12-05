@@ -167,8 +167,8 @@ mod tests {
             target_authentication: TargetAuthentication::Unknown,
             stream_profile: "rustdesk-message.v1",
             features: vec!["desk.capture".into()],
-            event_url: "/yoodesk/webclient/desk/api/v2/sessions/x/events/".into(),
-            stream_url: Some("/yoodesk/webclient/desk/api/v2/sessions/x/stream/".into()),
+            event_url: concat!("/", env!("PRODUCT_ID"), "/webclient/desk/api/v2/sessions/x/events/").into(),
+            stream_url: Some(concat!("/", env!("PRODUCT_ID"), "/webclient/desk/api/v2/sessions/x/stream/").into()),
             access_mode: "local",
             access_expires_at: std::time::SystemTime::UNIX_EPOCH,
         };

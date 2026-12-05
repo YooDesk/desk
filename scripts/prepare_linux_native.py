@@ -1,4 +1,4 @@
-"""Add the software encoders used by YooDesk to the isolated RustDesk vcpkg manifest."""
+"""Add the software encoders used by Desk to the isolated RustDesk vcpkg manifest."""
 from pathlib import Path
 import json
 
