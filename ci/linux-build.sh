@@ -159,7 +159,6 @@ Version: 1.0
 Libs: -L\${libdir} -lyuv
 Cflags: -I\${includedir}
 EOF
-    python3.13 scripts/build_engine.py
     python3.13 scripts/build_engine.py --test-video
     export DESK_ENGINE_LIB_DIR="/workspace/desk-engine/target/$target/release"
 fi

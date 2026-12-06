@@ -306,7 +306,6 @@ jobs:
           python3 scripts/prepare_macos_native.py artifacts/rustdesk-engine-src
           "$VCPKG_ROOT/vcpkg" install --triplet '${{ matrix.triplet }}' --host-triplet '${{ matrix.triplet }}' \
             --x-manifest-root=artifacts/rustdesk-engine-src --x-install-root="$VCPKG_INSTALLED_ROOT"
-          python3 scripts/build_engine.py
           python3 scripts/check_video_native.py "$VCPKG_INSTALLED_ROOT/${{ matrix.triplet }}/lib/libavcodec.a" '${{ matrix.platform }}'
           python3 scripts/build_engine.py --test-video
           export DESK_ENGINE_LIB_DIR="$PWD/desk-engine/target/${{ matrix.target }}/release"
@@ -330,8 +329,6 @@ jobs:
           if ($env:CARGO_BUILD_TARGET -in @('i686-pc-windows-msvc', 'aarch64-pc-windows-msvc')) {
             $env:SODIUM_LIB_DIR="$env:VCPKG_ROOT/installed/${{ matrix.triplet }}/lib"
           }
-          python scripts/build_engine.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/build_engine.py --test-video
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:CARGO_BUILD_TARGET -in @('i686-pc-windows-msvc', 'x86_64-pc-windows-msvc')) {
