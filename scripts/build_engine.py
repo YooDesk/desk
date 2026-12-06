@@ -208,6 +208,12 @@ def main() -> int:
         env.setdefault("RUSTFLAGS", "-C target-feature=+crt-static")
         remap_source_paths(env, tree)
 
+    if "--test-video" in sys.argv:
+        return subprocess.run(
+            ["cargo", "test", "--locked", "--release", "--lib", "video_", "--", "--test-threads=1"],
+            cwd=ROOT / "desk-engine", env=env,
+        ).returncode
+
     # 先获取锁定源码，再应用原生低延迟/Linux FFmpeg 补丁，避免复用旧原生产物。
     subprocess.run([sys.executable, str(ROOT / "scripts" / "patch_hwcodec.py")], env=env, check=True)
     # The patched nix crate is a path dependency outside the lockfile; it must

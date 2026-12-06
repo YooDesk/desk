@@ -308,7 +308,7 @@ jobs:
             --x-manifest-root=artifacts/rustdesk-engine-src --x-install-root="$VCPKG_INSTALLED_ROOT"
           python3 scripts/build_engine.py
           python3 scripts/check_video_native.py "$VCPKG_INSTALLED_ROOT/${{ matrix.triplet }}/lib/libavcodec.a" '${{ matrix.platform }}'
-          cargo test --manifest-path desk-engine/Cargo.toml --locked --release --lib video_ -- --test-threads=1
+          python3 scripts/build_engine.py --test-video
           export DESK_ENGINE_LIB_DIR="$PWD/desk-engine/target/${{ matrix.target }}/release"
           cargo build --locked --release --lib --target '${{ matrix.target }}'
           # 两个架构都在原生 runner 上，测试与打包都能执行。
@@ -332,7 +332,7 @@ jobs:
           }
           python scripts/build_engine.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path desk-engine/Cargo.toml --locked --release --lib video_ -- --test-threads=1
+          python scripts/build_engine.py --test-video
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:CARGO_BUILD_TARGET -in @('i686-pc-windows-msvc', 'x86_64-pc-windows-msvc')) {
             python ci/test_nvenc_input_pool.py "$env:VCPKG_INSTALLED_ROOT/${{ matrix.triplet }}"
