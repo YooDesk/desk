@@ -62,6 +62,10 @@ if [[ "$kind" == desk ]]; then
     apt-get install -y --no-install-recommends clang-10 libclang-10-dev llvm-10-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgtk-3-dev libpulse-dev libva-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev libxdo-dev libxfixes-dev libxrandr-dev libxtst-dev libxkbcommon-dev libudev-dev libdbus-1-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev
     export LIBCLANG_PATH=/usr/lib/llvm-10/lib
     python3.13 -m pip install 'meson==1.9.0'
+    if ! /opt/component-tools/bin/meson --version; then
+        python3.13 -m pip install --force-reinstall 'meson==1.9.0'
+    fi
+    [[ "$(/opt/component-tools/bin/meson --version)" == 1.9.0 ]]
     # The pinned vcpkg requires CMake 4.4, whose bundled curl requires OpenSSL 3; Ubuntu 18.04 provides OpenSSL 1.1.
     # Build this tooling dependency against the same old glibc instead of changing the build image.
     if [[ ! -f /opt/component-tools/openssl/lib/libssl.a ]]; then

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,7 +19,13 @@ def checkout(name, target, modules=()):
     if not (target / ".git").exists():
         subprocess.run(["git", "init", str(target)], check=True)
         subprocess.run(["git", "-C", str(target), "remote", "add", "origin", entry["url"]], check=True)
-        subprocess.run(["git", "-C", str(target), "fetch", "--depth", "1", "origin", entry["commit"]], check=True)
+        fetch = ["git", "-C", str(target), "fetch", "--depth", "1", "origin", entry["commit"]]
+        for delay in (5, 15, None):
+            if subprocess.run(fetch).returncode == 0:
+                break
+            if delay is None:
+                raise RuntimeError(f"{name}: could not fetch pinned revision {entry['commit']}")
+            time.sleep(delay)
         subprocess.run(["git", "-C", str(target), "checkout", "--detach", "FETCH_HEAD"], check=True)
     revision = subprocess.check_output(["git", "-C", str(target), "rev-parse", "HEAD"], text=True).strip()
     if revision != entry["commit"]:
