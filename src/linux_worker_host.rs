@@ -1,12 +1,7 @@
 //! Linux 服务父进程只拥有 HTTP；root helper 与用户 desktop/audio 按同一会话代次回收。
 #![allow(unsafe_code)]
-use crate::{business::BusinessHub, desk::engine::rpc, unix_worker::UnixEndpoint};
-use std::{
-    collections::BTreeMap,
-    io,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use crate::{desk::engine::rpc, unix_worker::UnixEndpoint};
+use std::{collections::BTreeMap, io, time::Duration};
 use tokio::sync::watch;
 #[path = "linux_desktop_env.rs"]
 mod environment;
@@ -140,110 +135,74 @@ fn desktop() -> io::Result<Desktop> {
         env,
     })
 }
-// 先撤销代理使阻塞 IO 立即取消，再关闭本代业务并回收两个角色。
-async fn clear(business: &Arc<BusinessHub>, worker: &mut Option<Worker>) {
-    rpc::set_transport(None);
-    let business = business.clone();
-    let retired = worker.take();
-    if let Err(err) = tokio::task::spawn_blocking(move || {
-        business.desk.close_all("desktop_session_changed");
-        drop(retired);
-    })
-    .await
-    {
-        tracing::error!(%err, "desktop worker cleanup task failed");
-    }
-}
-// root helper 先认证并完成私有 native IPC 初始化，用户子进程之后才能订阅该代。
-pub async fn supervise(
-    business: Arc<BusinessHub>,
-    mut stop: watch::Receiver<bool>,
-    _sessions: watch::Receiver<u32>,
-) {
-    let records = match process::records().and_then(|d| {
-        process::recover(&d)?;
-        Ok(d)
-    }) {
-        Ok(v) => v,
+
+#[path = "worker_supervisor.rs"]
+mod supervisor;
+pub use supervisor::supervise;
+
+async fn select_session(worker: Option<&Worker>) -> (Option<Desktop>, bool) {
+    let selected = match tokio::task::spawn_blocking(desktop).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => {
+            tracing::warn!(%error,"graphical session query failed; retaining current generation");
+            return (None, false);
+        }
         Err(error) => {
-            tracing::error!(%error,"worker records unavailable; HTTP remains available");
-            return;
+            tracing::warn!(%error,"graphical session task failed");
+            return (None, false);
         }
     };
-    let mut worker: Option<Worker> = None;
-    let mut next_start = Instant::now();
-    let mut tick = tokio::time::interval(Duration::from_secs(2));
-    loop {
-        if *stop.borrow() {
-            break;
-        }
-        let selected = match tokio::task::spawn_blocking(desktop).await {
-            Ok(Ok(value)) => Some(value),
-            Ok(Err(error)) => {
-                tracing::warn!(%error,"graphical session query failed; retaining current generation");
-                None
-            }
-            Err(error) => {
-                tracing::warn!(%error,"graphical session task failed");
-                None
-            }
-        };
-        let dead = worker.is_some() && !rpc::worker_healthy()
-            || worker.as_mut().is_some_and(|w| !w.alive());
-        let changed = worker
-            .as_ref()
-            .is_some_and(|w| selected.as_ref().is_some_and(|s| s != &w.desktop));
-        if dead || changed {
-            clear(&business, &mut worker).await;
-            next_start = Instant::now()
-                + if dead {
-                    Duration::from_secs(5)
-                } else {
-                    Duration::ZERO
-                };
-        }
-        if worker.is_none() && Instant::now() >= next_start {
-            if let Some(selected) = selected.filter(|s| s.uid != 0) {
-                let result=async{
-                    let mut child=process::spawn(selected,&records)?;
-                    let wayland=child.desktop.env.get("XDG_SESSION_TYPE").is_some_and(|kind|kind=="wayland");
-                    if wayland && !child.prefers_x11() && std::env::var(format!("{}_ENGINE_DRM_REQUESTED", env!("PRODUCT_ID").replace('-', "_"))).ok().as_deref().unwrap_or("1")=="1" {
-                        for probe in [true,false] {
-                            let endpoint=UnixEndpoint::new_for_user(0,0)?;
-                            let pid=child.start_helper(endpoint.name(),probe)?;
-                            let connected=tokio::task::spawn_blocking(move||endpoint.accept(pid,0,Duration::from_secs(3)));
-                            let result=tokio::select!{r=connected=>r.map_err(|e|io::Error::other(e.to_string()))?,_=stop.changed()=>return Err(io::Error::other("service stopping"))};
-                            match result {
-                                Ok(transport) if probe=>{child.helper_control=Some(transport);child.finish_probe();},
-                                Ok(transport)=>child.enable_drm(transport),
-                                Err(error)=>{tracing::info!(%error,"DRM实际帧探测或初始化失败；用户采集后端继续，未启动DRM producer");child.finish_probe();break;}
-                            }
-                        }
-                    }
-                    let uid=child.desktop.uid;let endpoint=UnixEndpoint::new_for_user(uid,child.desktop.gid)?;
-                    let pid=child.start_user(endpoint.name())?;
-                    let connected=tokio::task::spawn_blocking(move||endpoint.accept(pid,uid,Duration::from_secs(3)));
-                    let transport=tokio::select!{r=connected=>r.map_err(|e|io::Error::other(e.to_string()))??,_=stop.changed()=>return Err(io::Error::other("service stopping"))};
-                    if *stop.borrow(){return Err(io::Error::other("service stopped"));}rpc::set_transport(Some(transport));Ok::<Worker,io::Error>(child)
-                }.await;
-                match result {
-                    Ok(child) => {
-                        tracing::info!(user_pid=child.user_id(),helper_pid=child.helper_id(),uid=child.desktop.uid,session=%child.desktop.session,"user desktop/audio connected; DRM-only helper is optional");
-                        worker = Some(child);
-                    }
-                    Err(error) => {
-                        clear(&business, &mut worker).await;
-                        tracing::warn!(%error,"desktop subprocess startup failed; HTTP remains available");
-                        next_start = Instant::now() + Duration::from_secs(5);
-                    }
+    let changed = worker.is_some_and(|child| selected != child.desktop);
+    ((selected.uid != 0).then_some(selected), changed)
+}
+
+// root helper 先认证并完成私有 native IPC 初始化，用户子进程之后才能订阅该代。
+async fn start(
+    selected: Desktop,
+    stop: &mut watch::Receiver<bool>,
+    records: &std::path::Path,
+) -> io::Result<Worker> {
+    let mut child = process::spawn(selected, records)?;
+    let wayland = child
+        .desktop
+        .env
+        .get("XDG_SESSION_TYPE")
+        .is_some_and(|kind| kind == "wayland");
+    let drm_requested = || {
+        crate::product_env::var("ENGINE_DRM_REQUESTED").map_or(true, |value| value == "1")
+    };
+    if wayland && !child.prefers_x11() && drm_requested() {
+        for probe in [true, false] {
+            let endpoint = UnixEndpoint::new_for_user(0, 0)?;
+            let pid = child.start_helper(endpoint.name(), probe)?;
+            let connected = tokio::task::spawn_blocking(move || {
+                endpoint.accept(pid, 0, Duration::from_secs(3))
+            });
+            let result = tokio::select! {r=connected=>r.map_err(|e|io::Error::other(e.to_string()))?,_=stop.changed()=>return Err(io::Error::other("service stopping"))};
+            match result {
+                Ok(transport) if probe => {
+                    child.helper_control = Some(transport);
+                    child.finish_probe();
+                }
+                Ok(transport) => child.enable_drm(transport),
+                Err(error) => {
+                    tracing::info!(%error,"DRM实际帧探测或初始化失败；用户采集后端继续，未启动DRM producer");
+                    child.finish_probe();
+                    break;
                 }
             }
         }
-        tokio::select! {_=tick.tick()=>{},_=stop.changed()=>{}}
     }
-    clear(&business, &mut worker).await;
-    let _ = std::fs::remove_dir(&records);
-    if let Some(parent) = records.parent() {
-        let _ = std::fs::remove_dir(parent);
+    let uid = child.desktop.uid;
+    let endpoint = UnixEndpoint::new_for_user(uid, child.desktop.gid)?;
+    let pid = child.start_user(endpoint.name())?;
+    let connected =
+        tokio::task::spawn_blocking(move || endpoint.accept(pid, uid, Duration::from_secs(3)));
+    let transport = tokio::select! {r=connected=>r.map_err(|e|io::Error::other(e.to_string()))??,_=stop.changed()=>return Err(io::Error::other("service stopping"))};
+    if *stop.borrow() {
+        return Err(io::Error::other("service stopped"));
     }
+    rpc::set_transport(Some(transport));
+    tracing::info!(user_pid=child.user_id(),helper_pid=child.helper_id(),uid=child.desktop.uid,session=%child.desktop.session,"user desktop/audio connected; DRM-only helper is optional");
+    Ok(child)
 }

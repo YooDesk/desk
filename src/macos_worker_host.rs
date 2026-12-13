@@ -17,8 +17,8 @@ use tokio::sync::watch;
 
 // 与 unix_worker/windows_worker 一致接收借用路径，由调用方保留所有权。
 pub(crate) fn run_worker(path: &str, parent_pid: u32) -> io::Result<()> {
-    if std::env::var_os(format!("{}_MACOS_LOGINWINDOW", env!("PRODUCT_ID").replace('-', "_"))).is_none() {
-        std::env::set_var(format!("{}_MACOS_AQUA_WORKER", env!("PRODUCT_ID").replace('-', "_")), "1");
+    if crate::product_env::var_os("MACOS_LOGINWINDOW").is_none() {
+        std::env::set_var(crate::product_env::name("MACOS_AQUA_WORKER"), "1");
     }
     // RustDesk 把键鼠事件排到主队列。保留实际的主线程和 GUI run loop，
     // 避免 dispatch_main 退出调用线程后由后台线程执行 CoreGraphics 输入。
@@ -205,7 +205,7 @@ fn require_root() -> io::Result<()> {
 pub(crate) fn run_loginwindow_agent() -> io::Result<()> {
     require_root()?;
     // 在启动任何线程前标记受控角色；RustDesk 仅在此角色选登录窗口输入。
-    std::env::set_var(format!("{}_MACOS_LOGINWINDOW", env!("PRODUCT_ID").replace('-', "_")), "1");
+    std::env::set_var(crate::product_env::name("MACOS_LOGINWINDOW"), "1");
     let path = loginwindow_handoff();
     while fs::metadata("/dev/console")?.uid() == 0 {
         match fs::read(&path) {
@@ -341,7 +341,7 @@ fn start(session: &Session) -> io::Result<(Agent, Arc<dyn rpc::Transport>)> {
         .iter()
         .map(|arg| format!("<string>{}</string>", xml(arg)))
         .collect();
-    let service_env = format!("{}_ENGINE_SERVICE_NAME", env!("PRODUCT_ID").replace('-', "_"));
+    let service_env = crate::product_env::name("ENGINE_SERVICE_NAME");
     let journal = format!(
         "<key>EnvironmentVariables</key><dict><key>{service_env}</key><string>{label}</string></dict>"
     );

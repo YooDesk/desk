@@ -10,7 +10,7 @@
 //! 在 main 中是 21）。本产品与浏览器都按快照编号通信，平台适配层负责映射到本地虚拟键码；
 //! 不得用上游最新分支的编号覆盖，否则浏览器会打出错误的键。
 
-use crate::json::{codes, ApiError};
+use crate::json::ApiError;
 
 /// 事件类型掩码。
 pub const MOUSE_TYPE_MASK: i32 = 0x7;
@@ -122,7 +122,7 @@ impl std::fmt::Display for InputError {
 impl InputError {
     /// 转成 API 错误。
     pub fn into_api(self) -> ApiError {
-        ApiError::new(400, codes::INVALID_REQUEST, self.reason)
+        ApiError::invalid_request(self.reason)
     }
 }
 
@@ -196,145 +196,31 @@ pub enum KeyInput {
 pub mod control_key {
     /// 未知。
     pub const UNKNOWN: i32 = 0;
-    /// Alt。
-    pub const ALT: i32 = 1;
-    /// Backspace。
-    pub const BACKSPACE: i32 = 2;
-    /// CapsLock。
-    pub const CAPS_LOCK: i32 = 3;
-    /// Control。
-    pub const CONTROL: i32 = 4;
-    /// Delete。
-    pub const DELETE: i32 = 5;
-    /// 下方向键。
-    pub const DOWN_ARROW: i32 = 6;
-    /// End。
-    pub const END: i32 = 7;
-    /// Escape。
-    pub const ESCAPE: i32 = 8;
-    /// F1。
-    pub const F1: i32 = 9;
-    /// F10。
-    pub const F10: i32 = 10;
-    /// F11。
-    pub const F11: i32 = 11;
-    /// F12。
-    pub const F12: i32 = 12;
-    /// F2。
-    pub const F2: i32 = 13;
-    /// F3。
-    pub const F3: i32 = 14;
-    /// F4。
-    pub const F4: i32 = 15;
-    /// Home。
-    pub const HOME: i32 = 16;
-    /// 左方向键。
-    pub const LEFT_ARROW: i32 = 17;
-    /// Meta / Win / Command。
-    pub const META: i32 = 18;
-    /// NumLock。
-    pub const NUM_LOCK: i32 = 19;
-    /// PageDown。
-    pub const PAGE_DOWN: i32 = 20;
-    /// PageUp。
-    pub const PAGE_UP: i32 = 21;
-    /// Return。
-    pub const RETURN: i32 = 22;
-    /// 右方向键。
-    pub const RIGHT_ARROW: i32 = 23;
-    /// ScrollLock。
-    pub const SCROLL_LOCK: i32 = 24;
-    /// Shift。
-    pub const SHIFT: i32 = 25;
-    /// Space。
-    pub const SPACE: i32 = 26;
-    /// Tab。
-    pub const TAB: i32 = 27;
-    /// 上方向键。
-    pub const UP_ARROW: i32 = 28;
-    /// Insert。
-    pub const INSERT: i32 = 29;
-    /// 右 Control。
-    pub const R_CONTROL: i32 = 30;
-    /// 右 Shift。
-    pub const R_SHIFT: i32 = 31;
-    /// 右 Alt。
-    pub const R_ALT: i32 = 32;
-    /// 右 Win。
-    pub const R_WIN: i32 = 33;
-    /// 小键盘数字 0–9 对应连续编号 34–43。
-    pub const NUMPAD_0: i32 = 34;
-    /// 小键盘数字 9。
-    pub const NUMPAD_9: i32 = 43;
-    /// 小键盘小数点。
-    pub const NUMPAD_DECIMAL: i32 = 44;
-    /// 小键盘除号。
-    pub const NUMPAD_DIVIDE: i32 = 45;
-    /// 小键盘乘号。
-    pub const NUMPAD_MULTIPLY: i32 = 46;
-    /// 小键盘减号。
-    pub const NUMPAD_SUBTRACT: i32 = 47;
-    /// 小键盘加号。
-    pub const NUMPAD_ADD: i32 = 48;
-    /// 小键盘回车。
-    pub const NUMPAD_ENTER: i32 = 49;
-    /// 小键盘等号。
-    pub const NUMPAD_EQUAL: i32 = 50;
+
+    macro_rules! define_keys {
+        ($($key:ident = $number:literal => $name:ident, $vk:ident $(, $detail:literal)?;)+) => {
+            $(
+                #[doc = stringify!($name)]
+                $(#[doc = $detail])?
+                pub const $key: i32 = $number;
+            )+
+
+            pub(super) fn name(code: i32) -> Option<&'static str> {
+                match code {
+                    $($key => Some(stringify!($name)),)+
+                    _ => None,
+                }
+            }
+        };
+    }
+    crate::desk::control_keys::define!(define_keys);
 }
 
 /// 控制键的稳定名称，用于错误信息与日志（不含平台虚拟键码）。
 ///
 /// 返回 `None` 表示该编号不在当前支持集合内；调用方必须明确拒绝而不是猜测。
 pub fn control_key_name(code: i32) -> Option<&'static str> {
-    let name = match code {
-        control_key::UNKNOWN => return None,
-        control_key::ALT => "Alt",
-        control_key::BACKSPACE => "Backspace",
-        control_key::CAPS_LOCK => "CapsLock",
-        control_key::CONTROL => "Control",
-        control_key::DELETE => "Delete",
-        control_key::DOWN_ARROW => "DownArrow",
-        control_key::END => "End",
-        control_key::ESCAPE => "Escape",
-        control_key::F1 => "F1",
-        control_key::F2 => "F2",
-        control_key::F3 => "F3",
-        control_key::F4 => "F4",
-        control_key::F10 => "F10",
-        control_key::F11 => "F11",
-        control_key::F12 => "F12",
-        control_key::HOME => "Home",
-        control_key::LEFT_ARROW => "LeftArrow",
-        control_key::META => "Meta",
-        control_key::NUM_LOCK => "NumLock",
-        control_key::PAGE_DOWN => "PageDown",
-        control_key::PAGE_UP => "PageUp",
-        control_key::RETURN => "Return",
-        control_key::RIGHT_ARROW => "RightArrow",
-        control_key::SCROLL_LOCK => "ScrollLock",
-        control_key::SHIFT => "Shift",
-        control_key::SPACE => "Space",
-        control_key::TAB => "Tab",
-        control_key::UP_ARROW => "UpArrow",
-        control_key::INSERT => "Insert",
-        control_key::R_CONTROL => "RControl",
-        control_key::R_SHIFT => "RShift",
-        control_key::R_ALT => "RAlt",
-        control_key::R_WIN => "RWin",
-        control_key::NUMPAD_0..=control_key::NUMPAD_9 => [
-            "Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4", "Numpad5", "Numpad6", "Numpad7",
-            "Numpad8", "Numpad9",
-        ][(code - control_key::NUMPAD_0) as usize],
-        control_key::NUMPAD_DECIMAL => "Decimal",
-        control_key::NUMPAD_DIVIDE => "Divide",
-        control_key::NUMPAD_MULTIPLY => "Multiply",
-        control_key::NUMPAD_SUBTRACT => "Subtract",
-        control_key::NUMPAD_ADD => "Add",
-        control_key::NUMPAD_ENTER => "NumpadEnter",
-        control_key::NUMPAD_EQUAL => "Equals",
-        _ => return None,
-    };
-    Some(name)
+    control_key::name(code)
 }
 
 #[cfg(test)]

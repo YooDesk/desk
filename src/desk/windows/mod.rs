@@ -22,18 +22,13 @@ use crate::desk::{
 use crate::json::ApiError;
 
 /// Windows 后端。
+#[derive(Default)]
 pub struct WindowsBackend;
 
 impl WindowsBackend {
     /// 创建后端；无状态，可重复创建。
     pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for WindowsBackend {
-    fn default() -> Self {
-        Self::new()
+        Self::default()
     }
 }
 
@@ -43,25 +38,16 @@ impl Backend for WindowsBackend {
     }
 
     fn capabilities(&self) -> DeskCapabilities {
-        let displays = self.displays();
-        let display_count = displays.as_ref().map(|list| list.len()).unwrap_or(0);
+        let desktop = DeskCapabilities::desktop(self.displays(), self.supports_input());
         DeskCapabilities {
-            capture: true,
-            displays: displays.is_ok(),
-            h264: crate::desk::encode::h264_available(),
-            pointer: self.supports_input(),
-            keyboard: self.supports_input(),
+            h264: self.supports_h264(),
             // 光标与剪贴板读取都不依赖桌面会话是否可注入，只要进程能访问用户桌面即可。
             cursor: true,
             clipboard_read: true,
             clipboard_write: true,
             // 音频尚未接入：不声明，避免前端显示不可用功能。
-            audio: false,
             chat: true,
-            file_transfer: false,
-            hdr: false,
-            privacy_screen: false,
-            multi_display: display_count > 1,
+            ..desktop
         }
     }
 
@@ -74,9 +60,7 @@ impl Backend for WindowsBackend {
         let geometry = displays
             .into_iter()
             .find(|d| d.index == display_id)
-            .ok_or_else(|| {
-                ApiError::new(404, crate::json::codes::NOT_FOUND, "display not found")
-            })?;
+            .ok_or_else(|| ApiError::not_found("display not found"))?;
         // DXGI 初始化失败（老显卡、远程会话等）时使用 GDI；这是设计内的平台回退，
         // 不是掩盖错误的兜底：`mode()` 会如实上报，UI 据此提示画质/帧率限制。
         match DxgiCapturer::new(geometry.clone()) {
@@ -85,11 +69,7 @@ impl Backend for WindowsBackend {
                 tracing::warn!(error = %err, display_index = display_id, "DXGI 初始化失败，使用 GDI 采集");
                 let gdi = capture::GdiCapturer::new(&geometry).map_err(|gdi_err| {
                     tracing::error!(error = %gdi_err, display_index = display_id, "GDI 采集器创建失败");
-                    ApiError::new(
-                        503,
-                        crate::json::codes::DESK_ENGINE,
-                        "no display capturer available",
-                    )
+                    ApiError::desk_engine("no display capturer available")
                 })?;
                 Ok(Box::new(gdi))
             }

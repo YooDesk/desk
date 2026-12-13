@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use base::message_proto::{message, video_frame, Message};
+#[path = "../../frontend/rust/product_env.rs"]
+mod product_env;
 mod endpoint;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_journal;
@@ -197,7 +199,7 @@ pub extern "C" fn yd_engine_init() -> c_int {
         if privileged::configure_namespace().is_err() {
             return YD_ERR_STATE;
         }
-        if std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_"))).is_some()
+        if crate::product_env::var_os("ENGINE_NAMESPACE").is_some()
             && unsafe { hbb_common::libc::geteuid() } == 0
         {
             return YD_ERR_STATE;
@@ -308,7 +310,7 @@ fn subscribe_with_codecs(display: i32, conn: i32, fps: u32, bitrate: u32, decodi
             macos_request_input();
         } else if !librustdesk::platform::is_can_screen_recording(false) {
             // Foreground standalone WebService has no Aqua worker startup hook.
-            if std::env::var_os(format!("{}_MACOS_AQUA_WORKER", env!("PRODUCT_ID").replace('-', "_"))).is_none() {
+            if crate::product_env::var_os("MACOS_AQUA_WORKER").is_none() {
                 macos_request_permissions();
             }
             return -3;
@@ -669,6 +671,26 @@ mod cursor_tests {
         );
     }
     #[test]
+    fn control_events_preserve_legacy_keypad_and_modifier_semantics() {
+        use base::message_proto::ControlKey;
+        let legacy = control_event(34, 1, None).unwrap();
+        assert!(legacy.down && legacy.modifiers.is_empty());
+        assert_eq!(legacy.control_key(), ControlKey::Numpad0);
+        let keypad = control_event(34, 0, Some(0)).unwrap();
+        assert!(!keypad.down);
+        assert_eq!(keypad.modifiers[0].enum_value().unwrap(), ControlKey::NumLock);
+        assert!(control_event(51, 1, None).is_none());
+        assert!(control_event(4, 0, Some(256)).is_none());
+        for (index, code) in [4, 25, 1, 18, 30, 31, 32, 33].into_iter().enumerate() {
+            let bit = 1 << index;
+            assert_eq!(control_keys::modifier_bit(code), bit);
+            let chord = control_event(22, 1, Some(bit)).unwrap();
+            assert_eq!(chord.modifiers[0].enum_value().unwrap(), http_control_key(code).unwrap());
+            assert!(control_event(code, 0, Some(bit)).unwrap().modifiers.is_empty());
+        }
+    }
+
+    #[test]
     fn compressed_native_cursor_is_forwarded_as_exact_rgba() {
         use protobuf::Message as _;
         let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255];
@@ -779,81 +801,24 @@ pub extern "C" fn yd_engine_mouse(mask: i32, x: i32, y: i32) -> c_int {
 /// 注入键盘控制键，编号取自冻结快照的 `hbb.ControlKey`。
 #[no_mangle]
 pub extern "C" fn yd_engine_key(code: i32, down: c_int) -> c_int {
-    #[cfg(target_os = "linux")]
-    if down != 0 && !wayland_portal::ready() {
-        return YD_ERR_STATE;
-    }
-    if INJECTED.load(Ordering::SeqCst) == 0 {
-        return YD_ERR_STATE;
-    }
-    let Some(key) = http_control_key(code) else {
-        return YD_ERR_ARG;
-    };
-    let mut event = base::message_proto::KeyEvent::new();
-    event.union = Some(base::message_proto::key_event::Union::ControlKey(
-        key.into(),
-    ));
-    event.down = down != 0;
-    inject_key(&event);
-    YD_OK
+    inject_control(code, down, None)
 }
+
+#[path = "../../src/desk/control_keys.rs"]
+mod control_keys;
 
 // HTTP 旧编号固定 1..33；原生枚举按名称转换，避免 Home/Shift 落到 F5/PageDown。
 fn http_control_key(code: i32) -> Option<base::message_proto::ControlKey> {
-    use base::message_proto::ControlKey as K;
-    Some(match code {
-        1 => K::Alt,
-        2 => K::Backspace,
-        3 => K::CapsLock,
-        4 => K::Control,
-        5 => K::Delete,
-        6 => K::DownArrow,
-        7 => K::End,
-        8 => K::Escape,
-        9 => K::F1,
-        10 => K::F10,
-        11 => K::F11,
-        12 => K::F12,
-        13 => K::F2,
-        14 => K::F3,
-        15 => K::F4,
-        16 => K::Home,
-        17 => K::LeftArrow,
-        18 => K::Meta,
-        19 => K::NumLock,
-        20 => K::PageDown,
-        21 => K::PageUp,
-        22 => K::Return,
-        23 => K::RightArrow,
-        24 => K::Scroll,
-        25 => K::Shift,
-        26 => K::Space,
-        27 => K::Tab,
-        28 => K::UpArrow,
-        29 => K::Insert,
-        30 => K::RControl,
-        31 => K::RShift,
-        32 => K::RAlt,
-        33 => K::RWin,
-        34 => K::Numpad0,
-        35 => K::Numpad1,
-        36 => K::Numpad2,
-        37 => K::Numpad3,
-        38 => K::Numpad4,
-        39 => K::Numpad5,
-        40 => K::Numpad6,
-        41 => K::Numpad7,
-        42 => K::Numpad8,
-        43 => K::Numpad9,
-        44 => K::Decimal,
-        45 => K::Divide,
-        46 => K::Multiply,
-        47 => K::Subtract,
-        48 => K::Add,
-        49 => K::NumpadEnter,
-        50 => K::Equals,
-        _ => return None,
-    })
+    use base::message_proto::ControlKey::{Scroll as ScrollLock, *};
+    macro_rules! native_keys {
+        ($($key:ident = $number:literal => $name:ident, $vk:ident $(, $detail:literal)?;)+) => {
+            match code {
+                $($number => Some($name),)+
+                _ => None,
+            }
+        };
+    }
+    control_keys::define!(native_keys)
 }
 
 fn add_modifiers(event: &mut base::message_proto::KeyEvent, mask: u32) {
@@ -877,35 +842,39 @@ fn add_modifiers(event: &mut base::message_proto::KeyEvent, mask: u32) {
 /// 保留当前修饰键；当前控制键自身由 down/up 处理，不能临时按下后又自动释放。
 #[no_mangle]
 pub extern "C" fn yd_engine_key_with_modifiers(code: i32, down: c_int, modifiers: u32) -> c_int {
+    inject_control(code, down, Some(modifiers))
+}
+
+fn key_input_allowed(down: c_int) -> bool {
     #[cfg(target_os = "linux")]
     if down != 0 && !wayland_portal::ready() {
+        return false;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = down;
+    INJECTED.load(Ordering::SeqCst) != 0
+}
+
+fn inject_control(code: i32, down: c_int, modifiers: Option<u32>) -> c_int {
+    if !key_input_allowed(down) {
         return YD_ERR_STATE;
     }
-    if INJECTED.load(Ordering::SeqCst) == 0 {
-        return YD_ERR_STATE;
-    }
-    if modifiers > 255 {
-        return YD_ERR_ARG;
-    }
-    let Some(key) = http_control_key(code) else {
+    let Some(event) = control_event(code, down, modifiers) else {
         return YD_ERR_ARG;
     };
+    inject_key(&event);
+    YD_OK
+}
+
+fn control_event(code: i32, down: c_int, modifiers: Option<u32>) -> Option<base::message_proto::KeyEvent> {
     let mut event = base::message_proto::KeyEvent::new();
-    event.union = Some(base::message_proto::key_event::Union::ControlKey(
-        key.into(),
-    ));
+    event.set_control_key(http_control_key(code)?);
     event.down = down != 0;
-    let own = match code {
-        4 => 1,
-        25 => 2,
-        1 => 4,
-        18 => 8,
-        30 => 16,
-        31 => 32,
-        32 => 64,
-        33 => 128,
-        _ => 0,
-    };
+    let Some(modifiers) = modifiers else { return Some(event) };
+    if modifiers > 255 {
+        return None;
+    }
+    let own = control_keys::modifier_bit(code);
     // macOS 的修饰键按下事件本身也需要携带该标记，AppKit 才会更新 flagsChanged。
     let event_modifiers = if cfg!(target_os = "macos") && down != 0 {
         modifiers | own
@@ -921,18 +890,13 @@ pub extern "C" fn yd_engine_key_with_modifiers(code: i32, down: c_int, modifiers
             .modifiers
             .push(base::message_proto::ControlKey::NumLock.into());
     }
-    inject_key(&event);
-    YD_OK
+    Some(event)
 }
 
 /// 按当前布局发送 ASCII 字符键；Ctrl+C/V 必须走此入口，不能当成文本注入。
 #[no_mangle]
 pub extern "C" fn yd_engine_layout(code: u32, down: c_int, modifiers: u32) -> c_int {
-    #[cfg(target_os = "linux")]
-    if down != 0 && !wayland_portal::ready() {
-        return YD_ERR_STATE;
-    }
-    if INJECTED.load(Ordering::SeqCst) == 0 {
+    if !key_input_allowed(down) {
         return YD_ERR_STATE;
     }
     if !(32..=126).contains(&code) || modifiers > 255 {

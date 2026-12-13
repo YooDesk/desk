@@ -22,16 +22,20 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::json::{codes, ApiError};
+use crate::json::ApiError;
 
 #[cfg(any(target_os = "android", test))]
 mod android;
+mod control_keys;
 pub mod encode;
 pub(crate) mod video_reference;
 pub(crate) mod video_codec_tag { include!("../../scripts/video_codec_tag.rs"); }
 #[cfg(feature = "desk-engine")]
 pub mod engine;
 pub mod input;
+
+pub(crate) const FILE_BLOCK_BYTES: usize = 128 * 1024;
+
 #[cfg(windows)]
 pub mod windows;
 
@@ -211,7 +215,7 @@ pub trait Clipboard: Send {
 ///
 /// 这是端点 `capabilities/` 与 `supported_features` 的唯一来源：新增平台只实现 trait，
 /// 声明会自动出现在响应里，不需要改 HTTP 层。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct DeskCapabilities {
     /// 是否支持桌面采集。
     pub capture: bool,
@@ -246,21 +250,17 @@ pub struct DeskCapabilities {
 impl DeskCapabilities {
     /// 全无能力：用于明确不支持的平台。
     pub fn none() -> Self {
+        Self::default()
+    }
+
+    fn desktop(displays: Result<Vec<DisplayGeometry>, ApiError>, input: bool) -> Self {
         Self {
-            capture: false,
-            displays: false,
-            h264: false,
-            pointer: false,
-            keyboard: false,
-            cursor: false,
-            clipboard_read: false,
-            clipboard_write: false,
-            audio: false,
-            chat: false,
-            file_transfer: false,
-            hdr: false,
-            privacy_screen: false,
-            multi_display: false,
+            capture: true,
+            displays: displays.is_ok(),
+            multi_display: displays.is_ok_and(|items| items.len() > 1),
+            pointer: input,
+            keyboard: input,
+            ..Self::default()
         }
     }
 
@@ -268,51 +268,28 @@ impl DeskCapabilities {
     ///
     /// 标识名是前端与测试共同依赖的稳定契约，新增能力只能追加。
     pub fn features(&self) -> Vec<String> {
-        let mut list = Vec::new();
-        if self.chat {
-            list.push("desk.chat".into());
-        }
-        if self.displays {
-            list.push("desk.display.list".to_string());
-        }
-        if self.capture {
-            list.push("desk.capture".to_string());
-            list.push("desk.video.h264s".to_string());
-        }
-        if self.h264 {
-            list.push("desk.video.encode.h264".to_string());
-        }
-        if self.pointer {
-            list.push("desk.input.pointer".to_string());
-        }
-        if self.keyboard {
-            list.push("desk.input.keyboard".to_string());
-        }
-        if self.cursor {
-            list.push("desk.cursor.shape".to_string());
-            list.push("desk.cursor.position".to_string());
-        }
-        if self.clipboard_read {
-            list.push("desk.clipboard.read".to_string());
-        }
-        if self.clipboard_write {
-            list.push("desk.clipboard.write".to_string());
-        }
-        if self.audio {
-            list.push("desk.audio".to_string());
-        }
-        if self.file_transfer {
-            list.push("desk.file.transfer".to_string());
-        }
-        if self.hdr {
-            list.push("desk.video.hdr_to_sdr".to_string());
-        }
-        if self.privacy_screen {
-            list.push("desk.privacy.screen".to_string());
-        }
-        if self.multi_display {
-            list.push("desk.display.multi".to_string());
-        }
+        let mut list: Vec<_> = [
+            (self.chat, "desk.chat"),
+            (self.displays, "desk.display.list"),
+            (self.capture, "desk.capture"),
+            (self.capture, "desk.video.h264s"),
+            (self.h264, "desk.video.encode.h264"),
+            (self.pointer, "desk.input.pointer"),
+            (self.keyboard, "desk.input.keyboard"),
+            (self.cursor, "desk.cursor.shape"),
+            (self.cursor, "desk.cursor.position"),
+            (self.clipboard_read, "desk.clipboard.read"),
+            (self.clipboard_write, "desk.clipboard.write"),
+            (self.audio, "desk.audio"),
+            (self.file_transfer, "desk.file.transfer"),
+            (self.hdr, "desk.video.hdr_to_sdr"),
+            (self.privacy_screen, "desk.privacy.screen"),
+            (self.multi_display, "desk.display.multi"),
+        ]
+        .into_iter()
+        .filter(|(enabled, _)| *enabled)
+        .map(|(_, feature)| feature.to_owned())
+        .collect();
         list.sort();
         list
     }
@@ -350,23 +327,14 @@ pub trait Backend: Send + Sync + 'static {
 
     /// 能力声明；默认由必需方法与可选工厂推导，平台可覆盖。
     fn capabilities(&self) -> DeskCapabilities {
-        let displays = self.displays().is_ok();
-        let pointer = self.supports_input();
+        let desktop = DeskCapabilities::desktop(self.displays(), self.supports_input());
+        let clipboard = self.clipboard().is_some();
         DeskCapabilities {
-            capture: true,
-            displays,
             h264: self.supports_h264(),
-            pointer,
-            keyboard: pointer,
             cursor: self.cursor_source().is_some(),
-            clipboard_read: self.clipboard().is_some(),
-            clipboard_write: self.clipboard().is_some(),
-            audio: false,
-            chat: false,
-            file_transfer: false,
-            hdr: false,
-            privacy_screen: false,
-            multi_display: displays && self.displays().map(|d| d.len() > 1).unwrap_or(false),
+            clipboard_read: clipboard,
+            clipboard_write: clipboard,
+            ..desktop
         }
     }
 
@@ -461,11 +429,7 @@ impl Backend for UnsupportedBackend {
 
 /// 平台未实现该能力时的统一错误。
 pub fn unsupported() -> ApiError {
-    ApiError::new(
-        501,
-        codes::UNSUPPORTED_FEATURE,
-        "desk feature is not implemented for this platform",
-    )
+    ApiError::unsupported_feature("desk feature is not implemented for this platform")
 }
 
 /// 平台默认后端。
@@ -539,20 +503,18 @@ mod tests {
             capture: true,
             displays: true,
             h264: true,
-            pointer: false,
-            keyboard: false,
-            cursor: false,
-            clipboard_read: false,
-            clipboard_write: false,
-            audio: false,
-            chat: false,
-            file_transfer: false,
-            hdr: false,
-            privacy_screen: false,
-            multi_display: false,
+            ..DeskCapabilities::none()
         };
         let features = capabilities.features();
-        assert!(features.contains(&"desk.capture".to_string()));
+        assert_eq!(
+            features,
+            [
+                "desk.capture",
+                "desk.display.list",
+                "desk.video.encode.h264",
+                "desk.video.h264s",
+            ]
+        );
         assert!(!features.contains(&"desk.input.pointer".to_string()));
         assert!(!features.contains(&"desk.cursor.shape".to_string()));
     }
@@ -568,12 +530,8 @@ mod tests {
             cursor: true,
             clipboard_read: true,
             clipboard_write: true,
-            audio: false,
-            chat: false,
-            file_transfer: false,
-            hdr: false,
-            privacy_screen: false,
             multi_display: true,
+            ..DeskCapabilities::none()
         };
         let features = capabilities.features();
         let mut sorted = features.clone();

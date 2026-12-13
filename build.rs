@@ -6,6 +6,8 @@
 #[path = "frontend/rust/brand_build.rs"]
 mod brand_build;
 fn main() {
+    println!(r#"cargo:rustc-check-cfg=cfg(backend_role, values("host", "desk", "remote"))"#);
+    println!(r#"cargo:rustc-cfg=backend_role="desk""#);
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo:rustc-cdylib-link-arg=-Wl,--exclude-libs,ALL");
         println!("cargo:rustc-cdylib-link-arg=-Wl,-z,defs");
@@ -94,7 +96,10 @@ fn link_engine(logo: &std::path::Path) {
     // Refuse an older engine instead of silently relinking stale capture QoS.
     let built_at = std::fs::metadata(&library).unwrap().modified().unwrap();
     for relative in [
+        "frontend/rust/product_env.rs",
+        "desk-engine/src/endpoint.rs",
         "desk-engine/src/lib.rs",
+        "src/desk/control_keys.rs",
         "desk-engine/src/video_bridge.rs",
         "desk-engine/src/video_reference_map.rs",
         "desk-engine/include/desk_engine_v3.h",

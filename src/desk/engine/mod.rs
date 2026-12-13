@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 
 pub mod rpc;
 mod video_poll;
+use video_poll::PollVersion;
 mod video_policy;
 pub(crate) mod worker;
 pub(crate) use crate::desk::video_codec_tag::VideoCodec;
@@ -31,10 +32,20 @@ pub(crate) struct VideoDecoding {
 }
 
 impl VideoDecoding {
+    pub(crate) fn from_codecs(codecs: &[VideoCodec]) -> Result<Self, ApiError> {
+        let mask = codecs.iter().fold(0, |mask, codec| mask | match codec {
+            VideoCodec::H264 => 1,
+            VideoCodec::Hevc => 2,
+            VideoCodec::Av1 => 4,
+            _ => 0,
+        });
+        Self::parse(mask, codecs.first().map_or(0, |codec| *codec as u32))
+    }
+
     pub(crate) fn parse(mask: u32, preferred: u32) -> Result<Self, ApiError> {
         let bit = match preferred { 0 => 0, 1 => 1, 2 => 2, 3 => 4, _ => 8 };
         if mask == 0 || mask & !7 != 0 || bit & !mask != 0 {
-            return Err(ApiError::new(400, codes::INVALID_REQUEST, "invalid video decoder capabilities"));
+            return Err(ApiError::invalid_request("invalid video decoder capabilities"));
         }
         Ok(Self { mask, preferred })
     }
@@ -50,7 +61,7 @@ pub(crate) struct VideoPacket {
 }
 
 fn video_reply_error() -> ApiError {
-    ApiError::new(503, codes::DESK_ENGINE, "invalid codec-tagged video reply")
+    ApiError::desk_engine("invalid codec-tagged video reply")
 }
 
 fn checked_video_packet(data: Vec<u8>, key: bool, pts: i64, tag: u32) -> Result<VideoPacket, ApiError> {
@@ -59,22 +70,9 @@ fn checked_video_packet(data: Vec<u8>, key: bool, pts: i64, tag: u32) -> Result<
     Ok(VideoPacket {data,key,pts,codec,reference:None})
 }
 
-fn decode_video_reply(reply: rpc::Reply) -> Result<Option<VideoPacket>, ApiError> {
-    match reply.value["present"].as_bool() {
-        Some(false) if reply.bytes.is_empty() => Ok(None),
-        Some(true) if !reply.bytes.is_empty() => {
-            let codec = reply.value["codec"].as_u64().and_then(|v| u32::try_from(v).ok()).ok_or_else(video_reply_error)?;
-            let key = reply.value["key"].as_bool().ok_or_else(video_reply_error)?;
-            let pts = reply.value["pts"].as_i64().ok_or_else(video_reply_error)?;
-            checked_video_packet(reply.bytes,key,pts,codec).map(Some)
-        }
-        _ => Err(video_reply_error()),
-    }
-}
-
 fn h264_packet(packet: VideoPacket) -> Result<(Vec<u8>, bool, i64), ApiError> {
     if packet.codec != VideoCodec::H264 {
-        return Err(ApiError::new(503, codes::DESK_ENGINE, "video codec was not negotiated"));
+        return Err(ApiError::desk_engine("video codec was not negotiated"));
     }
     Ok((packet.data, packet.key, packet.pts))
 }
@@ -86,12 +84,12 @@ mod codec_reply_tests {
 
     #[test]
     fn tagged_reply_preserves_format_and_legacy_output_requires_h264() {
-        let packet=decode_video_reply(reply(json!({"present":true,"codec":2,"key":true,"pts":7}),vec![1,2])).unwrap().unwrap();
+        let packet=PollVersion::V2.decode(reply(json!({"present":true,"codec":2,"key":true,"pts":7}),vec![1,2])).unwrap().unwrap();
         assert_eq!(packet.codec,VideoCodec::Hevc);
         assert!(h264_packet(packet).is_err());
-        let packet=decode_video_reply(reply(json!({"present":true,"codec":1,"key":false,"pts":8}),vec![3])).unwrap().unwrap();
+        let packet=PollVersion::V2.decode(reply(json!({"present":true,"codec":1,"key":false,"pts":8}),vec![3])).unwrap().unwrap();
         assert_eq!(h264_packet(packet).unwrap(),(vec![3],false,8));
-        assert!(decode_video_reply(reply(json!({"present":false}),Vec::new())).unwrap().is_none());
+        assert!(PollVersion::V2.decode(reply(json!({"present":false}),Vec::new())).unwrap().is_none());
     }
 
     #[test]
@@ -105,8 +103,8 @@ mod codec_reply_tests {
             json!({"present":true,"codec":1,"key":1,"pts":7}),
             json!({"present":true,"codec":1,"key":true,"pts":-1}),
             json!({"present":false}),Value::Null,
-        ] { assert!(decode_video_reply(reply(value,vec![1])).is_err()); }
-        assert!(decode_video_reply(reply(json!({"present":true,"codec":1,"key":true,"pts":7}),Vec::new())).is_err());
+        ] { assert!(PollVersion::V2.decode(reply(value,vec![1])).is_err()); }
+        assert!(PollVersion::V2.decode(reply(json!({"present":true,"codec":1,"key":true,"pts":7}),Vec::new())).is_err());
     }
 }
 
@@ -151,6 +149,7 @@ extern "C" {
 }
 
 /// 与引擎 `Frame` 的 C 布局一致。
+#[derive(Default)]
 #[repr(C)]
 struct RawFrame {
     len: usize,
@@ -158,6 +157,7 @@ struct RawFrame {
     pts: i64,
 }
 
+#[derive(Default)]
 #[repr(C)]
 struct RawFrameV3 {
     len:usize,key:i32,codec:u32,pts:i64,reference_flags:u32,reserved:u32,required_predecessor_pts:i64,
@@ -207,7 +207,7 @@ impl EngineBackend {
         let _transaction=NATIVE_VIDEO_POLICY_TRANSACTION.lock().unwrap_or_else(|e|e.into_inner());
         match unsafe { yd_engine_video_policy_v1(1, mode, 0) } {
             0 => Ok(()),
-            _ => Err(ApiError::new(503,codes::DESK_ENGINE,"video reference policy unavailable or active")),
+            _ => Err(ApiError::desk_engine("video reference policy unavailable or active")),
         }
     }
 
@@ -281,14 +281,14 @@ fn local_input_available() -> bool {
         return unsafe { yd_engine_macos_input_available() } != 0;
     }
     #[cfg(target_os = "linux")]
-    if std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_"))).is_some()
+    if crate::product_env::var_os("ENGINE_NAMESPACE").is_some()
         && std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland")
     {
         let flags = unsafe { yd_engine_wayland_flags() };
         if flags & 1 != 0 && flags & 2 == 0 {
             return false;
         }
-        return std::env::var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1")
+        return crate::product_env::enabled("ENGINE_USER_UINPUT")
             || flags & 12 == 12;
     }
     #[cfg(not(target_os = "macos"))]
@@ -311,7 +311,6 @@ impl Backend for EngineBackend {
                 .unwrap_or_else(DeskCapabilities::none);
         }
         let displays = self.displays();
-        let count = displays.as_ref().map(|list| list.len()).unwrap_or(0);
         #[cfg(target_os = "linux")]
         let clipboard_available = {
             let flags = unsafe { yd_engine_wayland_flags() };
@@ -319,27 +318,21 @@ impl Backend for EngineBackend {
         };
         #[cfg(not(target_os = "linux"))]
         let clipboard_available = true;
+        let desktop = DeskCapabilities::desktop(displays, local_input_available());
+        let features = self
+            .endpoint(0, &json!({"action":"capabilities"}))
+            .unwrap_or_default();
         DeskCapabilities {
-            capture: true,
-            displays: displays.is_ok(),
             h264: true,
-            pointer: local_input_available(),
-            keyboard: local_input_available(),
             cursor: true,
             clipboard_read: clipboard_available,
             clipboard_write: clipboard_available,
             audio: true,
             chat: true,
             file_transfer: true,
-            hdr: self
-                .endpoint(0, &json!({"action":"capabilities"}))
-                .map(|v| v["hdr"] == true)
-                .unwrap_or(false),
-            privacy_screen: self
-                .endpoint(0, &json!({"action":"capabilities"}))
-                .map(|v| v["privacy_screen"] == true)
-                .unwrap_or(false),
-            multi_display: count > 1,
+            hdr: features["hdr"] == true,
+            privacy_screen: features["privacy_screen"] == true,
+            ..desktop
         }
     }
 
@@ -347,7 +340,7 @@ impl Backend for EngineBackend {
         if let Some(result) = rpc::call("displays", json!({})) {
             return result.and_then(|r| {
                 serde_json::from_value(r.value)
-                    .map_err(|_| ApiError::new(503, codes::DESK_ENGINE, "invalid worker displays"))
+                    .map_err(|_| ApiError::desk_engine("invalid worker displays"))
             });
         }
         #[cfg(target_os = "linux")]
@@ -368,11 +361,7 @@ impl Backend for EngineBackend {
         let mut raw = [[0i32; 5]; 8];
         let count = unsafe { yd_engine_list_displays(raw.as_mut_ptr(), raw.len()) };
         if count < 0 {
-            return Err(ApiError::new(
-                503,
-                codes::DESK_ENGINE,
-                "display enumeration failed",
-            ));
+            return Err(ApiError::desk_engine("display enumeration failed"));
         }
         let mut result = Vec::with_capacity(count as usize);
         for entry in raw.iter().take(count as usize) {
@@ -387,11 +376,7 @@ impl Backend for EngineBackend {
             });
         }
         if result.is_empty() {
-            return Err(ApiError::new(
-                503,
-                codes::DESK_ENGINE,
-                "no attached display",
-            ));
+            return Err(ApiError::desk_engine("no attached display"));
         }
         Ok(result)
     }
@@ -401,7 +386,7 @@ impl Backend for EngineBackend {
             .displays()?
             .into_iter()
             .find(|candidate| candidate.index == display)
-            .ok_or_else(|| ApiError::new(404, codes::NOT_FOUND, "display not found"))?;
+            .ok_or_else(|| ApiError::not_found("display not found"))?;
         Ok(Box::new(EngineCapturer { geometry }))
     }
 
@@ -418,7 +403,7 @@ impl Backend for EngineBackend {
             );
             #[cfg(not(target_os = "macos"))]
             let message = "Wayland input unavailable: uinput access was not granted";
-            return Err(ApiError::new(503, codes::DESK_ENGINE, message));
+            return Err(ApiError::desk_engine(message));
         }
         Ok(Box::new(EngineInput::new()))
     }
@@ -460,19 +445,35 @@ impl crate::desk::Clipboard for EngineClipboard {
     }
 }
 
+const ENDPOINT_BYTES: usize = 24 << 20;
+
+fn endpoint_output(call: impl FnOnce(&mut [u8]) -> i32) -> Option<Vec<u8>> {
+    let mut output = vec![0; ENDPOINT_BYTES];
+    let length = usize::try_from(call(&mut output)).ok()?;
+    if length == 0 || length > output.len() {
+        return None;
+    }
+    output.truncate(length);
+    Some(output)
+}
+
+fn native_endpoint(conn: i32, input: &[u8]) -> Option<Vec<u8>> {
+    endpoint_output(|output| unsafe {
+        yd_engine_endpoint(conn, input.as_ptr(), input.len(), output.as_mut_ptr(), output.len())
+    })
+}
+
 pub(crate) fn clipboard_packet_native(input: &[u8]) -> Result<Vec<u8>, ApiError> {
-    crate::clipboard_wire::decode(input).map_err(|message| ApiError::new(400, codes::INVALID_REQUEST, message))?;
-    let mut output = vec![0u8; 24 << 20];
-    let rc = unsafe { yd_engine_endpoint(0, input.as_ptr(), input.len(), output.as_mut_ptr(), output.len()) };
-    if rc <= 0 || rc as usize > output.len() { return Err(ApiError::new(503, codes::DESK_ENGINE, "clipboard endpoint failed")); }
-    output.truncate(rc as usize);
+    crate::clipboard_wire::decode(input).map_err(ApiError::invalid_request)?;
+    let output = native_endpoint(0, input)
+        .ok_or_else(|| ApiError::desk_engine("clipboard endpoint failed"))?;
     if output.starts_with(crate::clipboard_wire::MAGIC) {
-        crate::clipboard_wire::decode(&output).map_err(|message| ApiError::new(503, codes::DESK_ENGINE, message))?;
+        crate::clipboard_wire::decode(&output).map_err(ApiError::desk_engine)?;
         Ok(output)
     } else {
-        let value = serde_json::from_slice(&output).map_err(|_| ApiError::new(503, codes::DESK_ENGINE, "invalid clipboard reply"))?;
+        let value = serde_json::from_slice(&output).map_err(|_| ApiError::desk_engine("invalid clipboard reply"))?;
         decode_endpoint(value)?;
-        Err(ApiError::new(503, codes::DESK_ENGINE, "invalid clipboard reply"))
+        Err(ApiError::desk_engine("invalid clipboard reply"))
     }
 }
 
@@ -490,39 +491,18 @@ impl EngineBackend {
             return result.map(|r| r.value);
         }
         let input = serde_json::to_vec(value)
-            .map_err(|e| ApiError::new(400, codes::INVALID_REQUEST, e.to_string()))?;
-        let mut output = vec![0u8; 24 << 20];
-        let rc = unsafe {
-            yd_engine_endpoint(
-                conn,
-                input.as_ptr(),
-                input.len(),
-                output.as_mut_ptr(),
-                output.len(),
-            )
-        };
-        if rc <= 0 || rc as usize > output.len() {
-            return Err(ApiError::new(
-                503,
-                codes::DESK_ENGINE,
-                "engine endpoint failed",
-            ));
-        }
-        let envelope: Value = serde_json::from_slice(&output[..rc as usize])
-            .map_err(|e| ApiError::new(503, codes::DESK_ENGINE, e.to_string()))?;
+            .map_err(|e| ApiError::invalid_request(e.to_string()))?;
+        let output = native_endpoint(conn, &input)
+            .ok_or_else(|| ApiError::desk_engine("engine endpoint failed"))?;
+        let envelope = serde_json::from_slice(&output)
+            .map_err(|e| ApiError::desk_engine(e.to_string()))?;
         decode_endpoint(envelope)
     }
 
     /// 拉取会话的 Opus 包或重放格式，空队列返回 None。
     pub fn poll_audio(&self, conn: i32, replay: bool) -> Result<Option<Vec<u8>>, ApiError> {
         if let Some(result) = rpc::call("poll_audio", json!({"conn":conn,"replay":replay})) {
-            return result.map(|r| {
-                if r.value["present"] == true {
-                    Some(r.bytes)
-                } else {
-                    None
-                }
-            });
+            return result.map(|reply| (reply.value["present"] == true).then_some(reply.bytes));
         }
         let mut output = vec![0u8; 65536];
         let rc = unsafe {
@@ -532,14 +512,14 @@ impl EngineBackend {
             return Ok(None);
         }
         if rc < 0 || rc as usize > output.len() {
-            return Err(ApiError::new(503, codes::DESK_ENGINE, "audio poll failed"));
+            return Err(ApiError::desk_engine("audio poll failed"));
         }
         output.truncate(rc as usize);
         Ok(Some(output))
     }
 }
 
-fn decode_endpoint(envelope: Value) -> Result<Value, ApiError> {
+fn decode_endpoint(mut envelope: Value) -> Result<Value, ApiError> {
     if let Some(error) = envelope["error"].as_str() {
         let status = envelope["status"].as_u64().unwrap_or(503) as u16;
         let code = match status {
@@ -553,7 +533,22 @@ fn decode_endpoint(envelope: Value) -> Result<Value, ApiError> {
         };
         return Err(ApiError::new(status, code, error));
     }
-    Ok(envelope["data"].clone())
+    Ok(envelope.get_mut("data").map(Value::take).unwrap_or_default())
+}
+
+fn engine_command(
+    operation: &str,
+    args: Value,
+    native: impl FnOnce() -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
+    match rpc::call(operation, args) {
+        Some(reply) => reply.map(|_| ()),
+        None => native(),
+    }
+}
+
+fn engine_status(status: i32, failure: &str) -> Result<(), ApiError> {
+    if status == YD_OK { Ok(()) } else { Err(ApiError::desk_engine(failure)) }
 }
 
 impl EngineBackend {
@@ -564,29 +559,20 @@ impl EngineBackend {
         conn: i32,
         settings: crate::desk::encode::EncoderSettings,
     ) -> Result<(), ApiError> {
-        self.subscribe_decoding(display_index, conn, settings, None, None)
+        self.subscribe_decoding(display_index, conn, settings, None)
     }
 
     pub(crate) fn subscribe_v2(&self, display_index: u32, conn: i32,
         settings: crate::desk::encode::EncoderSettings, decoding: VideoDecoding) -> Result<(), ApiError> {
-        if conn <= 0 { return Err(ApiError::new(400,codes::INVALID_REQUEST,"invalid video connection")); }
-        self.subscribe_decoding(display_index, conn, settings, Some(decoding), None)
-    }
-
-    /// Operator policy path; private until Host settings propagation is wired.
-    pub(crate) fn subscribe_reference_policy(&self, display_index:u32,conn:i32,
-        settings:crate::desk::encode::EncoderSettings,decoding:Option<VideoDecoding>,mode:u32)
-        -> Result<(),ApiError> {
-        video_policy::parse(&video_policy::args(mode))?;
-        if conn<=0 {return Err(ApiError::new(400,codes::INVALID_REQUEST,"invalid video connection"));}
-        self.subscribe_decoding(display_index,conn,settings,decoding,Some(mode))
+        if conn <= 0 { return Err(ApiError::invalid_request("invalid video connection")); }
+        self.subscribe_decoding(display_index, conn, settings, Some(decoding))
     }
 
     fn subscribe_decoding(&self, display_index: u32, conn: i32,
-        settings: crate::desk::encode::EncoderSettings, decoding: Option<VideoDecoding>, policy:Option<u32>) -> Result<(), ApiError> {
+        settings: crate::desk::encode::EncoderSettings, decoding: Option<VideoDecoding>) -> Result<(), ApiError> {
         video_policy::parse(&video_policy::args(settings.reference_policy_v1))?;
-        let policy=policy.or_else(||(settings.reference_policy_v1!=0).then_some(settings.reference_policy_v1));
-        let display = i32::try_from(display_index).map_err(|_| ApiError::new(400,codes::INVALID_REQUEST,"invalid display index"))?;
+        let policy = (settings.reference_policy_v1 != 0).then_some(settings.reference_policy_v1);
+        let display = i32::try_from(display_index).map_err(|_| ApiError::invalid_request("invalid display index"))?;
         let mut args = json!({"display":display_index,"conn":conn,"fps":settings.fps,"bitrate":settings.bitrate_bps});
         if let Some(decoding) = decoding {
             args["mask"] = json!(decoding.mask);
@@ -603,7 +589,7 @@ impl EngineBackend {
         let _transaction=NATIVE_VIDEO_POLICY_TRANSACTION.lock().unwrap_or_else(|e|e.into_inner());
         if let Some(mode)=policy {
             if unsafe {yd_engine_video_policy_v1(1,mode,0)}!=0 {
-                return Err(ApiError::new(503,codes::DESK_ENGINE,"video reference policy unavailable or active"));
+                return Err(ApiError::desk_engine("video reference policy unavailable or active"));
             }
         }
         let rc = unsafe {
@@ -636,23 +622,18 @@ impl EngineBackend {
             unsafe { yd_engine_set_input_enabled(1) };
             Ok(())
         } else {
-            Err(ApiError::new(
-                503,
-                codes::DESK_ENGINE,
-                "engine subscribe failed",
-            ))
+            Err(ApiError::desk_engine("engine subscribe failed"))
         }
     }
 
     pub(crate) fn video_codecs_v2(&self, conn: i32, decoding: VideoDecoding) -> Result<(), ApiError> {
-        if conn <= 0 { return Err(ApiError::new(400,codes::INVALID_REQUEST,"invalid video connection")); }
-        if let Some(result) = rpc::call("video_codecs_v2",json!({"conn":conn,"mask":decoding.mask,"preferred":decoding.preferred})) {
-            return result.map(|_| ());
-        }
-        let rc = unsafe { yd_engine_video_codecs_v2(conn,decoding.mask,decoding.preferred) };
-        if rc == YD_OK { Ok(()) } else {
-            Err(ApiError::new(503,codes::DESK_ENGINE,"engine video capability update failed"))
-        }
+        if conn <= 0 { return Err(ApiError::invalid_request("invalid video connection")); }
+        engine_command(
+            "video_codecs_v2",
+            json!({"conn":conn,"mask":decoding.mask,"preferred":decoding.preferred}),
+            || engine_status(unsafe { yd_engine_video_codecs_v2(conn, decoding.mask, decoding.preferred) },
+                "engine video capability update failed"),
+        )
     }
 
     /// 取消指定 conn 的订阅；不是当前订阅者时无操作。
@@ -660,70 +641,30 @@ impl EngineBackend {
         if rpc::enabled() {
             rpc::close_files(conn);
         }
-        if let Some(result) = rpc::call("unsubscribe_conn", json!({"conn":conn})) {
-            return result.map(|_| ());
-        }
-        let rc = unsafe { yd_engine_unsubscribe_conn(conn) };
-        if rc == YD_OK {
-            Ok(())
-        } else {
-            Err(ApiError::new(
-                503,
-                codes::DESK_ENGINE,
-                "engine unsubscribe failed",
-            ))
-        }
+        engine_command("unsubscribe_conn", json!({"conn":conn}), || {
+            engine_status(unsafe { yd_engine_unsubscribe_conn(conn) }, "engine unsubscribe failed")
+        })
     }
 
     /// 取消订阅。
     pub fn unsubscribe(&self) -> Result<(), ApiError> {
-        if let Some(result) = rpc::call("unsubscribe", json!({})) {
-            return result.map(|_| ());
-        }
-        let rc = unsafe { yd_engine_unsubscribe() };
-        if rc == YD_OK {
-            Ok(())
-        } else {
-            Err(ApiError::new(
-                503,
-                codes::DESK_ENGINE,
-                "engine unsubscribe failed",
-            ))
-        }
+        engine_command("unsubscribe", json!({}), || {
+            engine_status(unsafe { yd_engine_unsubscribe() }, "engine unsubscribe failed")
+        })
     }
 
     /// 请求引擎重放最近的关键帧（新观众需要 SPS/PPS + IDR 才能解码）。
     pub fn replay_keyframe(&self, conn: i32) -> Result<(), ApiError> {
-        if let Some(result) = rpc::call("replay_keyframe", json!({"conn":conn})) {
-            return result.map(|_| ());
-        }
-        let rc = unsafe { yd_engine_replay_keyframe(conn) };
-        if rc == YD_OK {
-            Ok(())
-        } else {
-            Err(ApiError::new(
-                503,
-                codes::DESK_ENGINE,
-                "engine keyframe replay failed",
-            ))
-        }
+        engine_command("replay_keyframe", json!({"conn":conn}), || {
+            engine_status(unsafe { yd_engine_replay_keyframe(conn) }, "engine keyframe replay failed")
+        })
     }
 
     /// 请求引擎重放最近的光标形状（新观众需要它才能绘制）。
     pub fn replay_cursor(&self, conn: i32) -> Result<(), ApiError> {
-        if let Some(result) = rpc::call("replay_cursor", json!({"conn":conn})) {
-            return result.map(|_| ());
-        }
-        let rc = unsafe { yd_engine_replay_cursor(conn) };
-        if rc == YD_OK {
-            Ok(())
-        } else {
-            Err(ApiError::new(
-                503,
-                codes::DESK_ENGINE,
-                "engine cursor replay failed",
-            ))
-        }
+        engine_command("replay_cursor", json!({"conn":conn}), || {
+            engine_status(unsafe { yd_engine_replay_cursor(conn) }, "engine cursor replay failed")
+        })
     }
 
     /// 拉取下一条光标消息；没有则返回 `Ok(None)`。
@@ -732,12 +673,8 @@ impl EngineBackend {
     /// 形状只在变化时产生，位置则是每次移动一条。
     pub fn poll_cursor(&self, conn: i32) -> Result<Option<(Vec<u8>, bool)>, ApiError> {
         if let Some(result) = rpc::call("poll_cursor", json!({"conn":conn})) {
-            return result.map(|r| {
-                if r.value["present"] == true {
-                    Some((r.bytes, r.value["shape"] == true))
-                } else {
-                    None
-                }
+            return result.map(|reply| {
+                (reply.value["present"] == true).then(|| (reply.bytes, reply.value["shape"] == true))
             });
         }
         let mut buffer = vec![0u8; 64 * 1024];
@@ -751,11 +688,7 @@ impl EngineBackend {
             buffer.truncate(rc as usize);
             return Ok(Some((buffer, is_shape)));
         }
-        Err(ApiError::new(
-            503,
-            codes::DESK_ENGINE,
-            "engine cursor poll failed",
-        ))
+        Err(ApiError::desk_engine("engine cursor poll failed"))
     }
 
     /// 拉取一帧 H.264；超时或暂无数据返回 `Ok(None)`。
@@ -768,92 +701,65 @@ impl EngineBackend {
     }
 
     pub(crate) fn poll_encoded(&self, conn: i32, timeout: Duration) -> Result<Option<VideoPacket>, ApiError> {
-        if let Some(result)=rpc::poll_video(conn) {
-            return result.and_then(|reply|match reply {
-                rpc::VideoPollReply::V2(reply)=>decode_video_reply(reply),
-                rpc::VideoPollReply::V3 {reply,generation}=>{
-                    let result=video_poll::decode(reply);
-                    if result.is_err() {rpc::invalidate_video_reply(generation);}
-                    result
-                }
-            });
-        }
-        self.poll_encoded_native_v3(conn,timeout)
+        rpc::poll_video(conn).unwrap_or_else(|| self.poll_encoded_native(conn, timeout, PollVersion::V3))
     }
 
-    fn poll_encoded_native_v3(&self,conn:i32,timeout:Duration)->Result<Option<VideoPacket>,ApiError> {
-        let mut buffer=vec![0u8;8<<20];
-        let mut frame=RawFrameV3 {len:0,key:0,codec:0,pts:0,reference_flags:0,reserved:0,required_predecessor_pts:-1};
-        let rc=unsafe {yd_engine_poll_v3(conn,buffer.as_mut_ptr(),buffer.len(),&mut frame,
-            timeout.as_millis().try_into().map_err(|_|video_reply_error())?)};
-        match rc {
-            YD_OK=>{
-                if frame.len>buffer.len()||!matches!(frame.key,0|1) {return Err(video_reply_error());}
-                buffer.truncate(frame.len);
-                let mut packet=checked_video_packet(buffer,frame.key!=0,frame.pts,frame.codec)?;
-                packet.reference=video_poll::checked_reference(frame.reference_flags,frame.reserved,
-                    frame.required_predecessor_pts,packet.key,packet.pts)?;
-                Ok(Some(packet))
+    fn poll_encoded_native(&self, conn: i32, timeout: Duration, version: PollVersion) -> Result<Option<VideoPacket>, ApiError> {
+        let mut buffer = vec![0u8; video_poll::MAX_FRAME_BYTES];
+        let mut frame = RawFrameV3 { required_predecessor_pts: -1, ..Default::default() };
+        let status = match version {
+            PollVersion::V2 => {
+                let mut legacy = RawFrame::default();
+                let status = unsafe {
+                    yd_engine_poll_v2(conn, buffer.as_mut_ptr(), buffer.len(), &mut legacy, &mut frame.codec, timeout.as_millis() as u64)
+                };
+                (frame.len, frame.key, frame.pts) = (legacy.len, legacy.key, legacy.pts);
+                status
             }
-            YD_ERR_EMPTY=>Ok(None),
-            _=>Err(video_reply_error()),
-        }
-    }
-
-    fn poll_encoded_native_v2(&self,conn:i32,timeout:Duration)->Result<Option<VideoPacket>,ApiError> {
-        let mut buffer = vec![0u8; 8 << 20];
-        let mut frame = RawFrame {
-            len: 0,
-            key: 0,
-            pts: 0,
+            PollVersion::V3 => {
+                let millis = timeout.as_millis().try_into().map_err(|_| video_reply_error())?;
+                unsafe { yd_engine_poll_v3(conn, buffer.as_mut_ptr(), buffer.len(), &mut frame, millis) }
+            }
         };
-        let mut codec = 0u32;
-        let rc = unsafe {
-            yd_engine_poll_v2(
-                conn,
-                buffer.as_mut_ptr(),
-                buffer.len(),
-                &mut frame,
-                &mut codec,
-                timeout.as_millis() as u64,
-            )
-        };
-        match rc {
-            YD_OK => {
-                if frame.len > buffer.len() || !matches!(frame.key,0|1) { return Err(video_reply_error()); }
-                buffer.truncate(frame.len);
-                checked_video_packet(buffer,frame.key!=0,frame.pts,codec).map(Some)
+        match status {
+            YD_ERR_EMPTY => return Ok(None),
+            YD_OK => {}
+            _ if version == PollVersion::V2 => {
+                tracing::warn!(rc = status, "引擎轮询失败");
+                return Err(ApiError::desk_engine("engine poll failed"));
             }
-            YD_ERR_EMPTY => Ok(None),
-            other => {
-                tracing::warn!(rc = other, "引擎轮询失败");
-                Err(ApiError::new(503, codes::DESK_ENGINE, "engine poll failed"))
-            }
+            _ => return Err(video_reply_error()),
         }
+        if frame.len > buffer.len() || !matches!(frame.key, 0 | 1) {
+            return Err(video_reply_error());
+        }
+        buffer.truncate(frame.len);
+        let mut packet = checked_video_packet(buffer, frame.key != 0, frame.pts, frame.codec)?;
+        packet.reference = video_poll::checked_reference(frame.reference_flags, frame.reserved,
+            frame.required_predecessor_pts, packet.key, packet.pts)?;
+        Ok(Some(packet))
     }
 
     /// 网页真实解码完成后释放对应帧，不能用发送成功代替。
     pub fn ack_video(&self, conn: i32, pts: i64) -> Result<(), ApiError> {
-        if let Some(result) = rpc::call("ack_video", json!({"conn":conn,"pts":pts})) {
-            return result.map(|_| ());
-        }
-        check(unsafe { yd_engine_video_ack(conn, pts) })
+        engine_command("ack_video", json!({"conn":conn,"pts":pts}), || {
+            check(unsafe { yd_engine_video_ack(conn, pts) })
+        })
     }
 
     /// Internal v2 ACK; success requires the SDK to accept the fetched PTS.
     pub(crate) fn ack_video_strict(&self, conn: i32, pts: i64) -> Result<(), ApiError> {
-        if let Some(result) = rpc::call("ack_video_strict", json!({"conn":conn,"pts":pts})) {
-            return result.map(|_| ());
-        }
-        check(unsafe { yd_engine_video_ack_strict(conn, pts) })
+        engine_command("ack_video_strict", json!({"conn":conn,"pts":pts}), || {
+            check(unsafe { yd_engine_video_ack_strict(conn, pts) })
+        })
     }
 
     pub(crate) fn ack_video_v2(&self, conn: i32, pts: i64) -> Result<bool, ApiError> {
         if let Some(result)=rpc::call("ack_video_v2",json!({"conn":conn,"pts":pts})) {
-            return result.and_then(|reply|reply.value.as_bool().ok_or_else(||ApiError::new(503,codes::DESK_ENGINE,"invalid ACK outcome")));
+            return result.and_then(|reply|reply.value.as_bool().ok_or_else(||ApiError::desk_engine("invalid ACK outcome")));
         }
         match unsafe { yd_engine_video_ack_v2(conn,pts) } {
-            0=>Ok(true),1=>Ok(false),status=>{check(status)?;Err(ApiError::new(503,codes::DESK_ENGINE,"invalid ACK outcome"))}
+            0=>Ok(true),1=>Ok(false),status=>{check(status)?;Err(ApiError::desk_engine("invalid ACK outcome"))}
         }
     }
 
@@ -862,34 +768,33 @@ impl EngineBackend {
         if pts.is_empty() || pts.len() > 16 || pts[0] < 0 || pts.windows(2).any(|p| p[0] >= p[1]) {
             return Err(ApiError::new(400, codes::DESK_ENGINE, "invalid internal discard batch"));
         }
-        if let Some(result) = rpc::call("discard_video", json!({"conn":conn,"pts":pts})) {
-            return result.map(|_| ());
-        }
-        check(unsafe { yd_engine_video_discard(conn, pts.as_ptr(), pts.len()) })
+        engine_command("discard_video", json!({"conn":conn,"pts":pts}), || {
+            check(unsafe { yd_engine_video_discard(conn, pts.as_ptr(), pts.len()) })
+        })
     }
 
     /// Internal ownership check; cached poll success is insufficient for v2 admission.
     pub(crate) fn video_is_fetched(&self, conn: i32, pts: i64) -> Result<bool, ApiError> {
         if let Some(result) = rpc::call("video_is_fetched", json!({"conn":conn,"pts":pts})) {
             return result.and_then(|reply| reply.value.as_bool().ok_or_else(||
-                ApiError::new(503, codes::DESK_ENGINE, "invalid ownership reply")));
+                ApiError::desk_engine("invalid ownership reply")));
         }
         match unsafe { yd_engine_video_is_fetched(conn, pts) } {
             0 => Ok(false), 1 => Ok(true),
-            _ => Err(ApiError::new(503, codes::DESK_ENGINE, "video ownership unavailable")),
+            _ => Err(ApiError::desk_engine("video ownership unavailable")),
         }
     }
 
     /// 丢失预测帧后重建编码器，所有观众从新 IDR 开始。
     pub fn refresh_video(&self, conn: i32) -> Result<(), ApiError> {
-        if let Some(result) = rpc::call("refresh_video", json!({"conn":conn})) {
-            return result.map(|_| ());
-        }
-        check(unsafe { yd_engine_video_refresh(conn) })
+        engine_command("refresh_video", json!({"conn":conn}), || {
+            check(unsafe { yd_engine_video_refresh(conn) })
+        })
     }
 }
 
 /// 引擎输入注入。
+#[derive(Default)]
 pub struct EngineInput {
     pressed: HashSet<MouseButton>,
     keys: HashSet<char>,
@@ -900,86 +805,44 @@ pub struct EngineInput {
 impl EngineInput {
     /// 创建注入器。
     pub fn new() -> Self {
-        Self {
-            pressed: HashSet::new(),
-            keys: HashSet::new(),
-            controls: HashSet::new(),
-            modifiers: 0,
-        }
-    }
-}
-
-impl Default for EngineInput {
-    fn default() -> Self {
-        Self::new()
+        Self::default()
     }
 }
 
 impl InputSink for EngineInput {
     fn mouse(&mut self, event: MouseInput) -> Result<(), ApiError> {
-        let mask = match event {
-            MouseInput::Move { x, y } => {
-                return check(unsafe { yd_engine_mouse(crate::desk::input::MOUSE_TYPE_MOVE, x, y) })
-            }
-            MouseInput::MoveRelative { dx, dy } => {
-                return check(unsafe {
-                    yd_engine_mouse(crate::desk::input::MOUSE_TYPE_MOVE_RELATIVE, dx, dy)
-                })
-            }
+        use crate::desk::input::{MOUSE_TYPE_DOWN, MOUSE_TYPE_MOVE, MOUSE_TYPE_MOVE_RELATIVE, MOUSE_TYPE_UP, MOUSE_TYPE_WHEEL};
+        let (mask, horizontal, vertical) = match event {
+            MouseInput::Move { x, y } => (MOUSE_TYPE_MOVE, x, y),
+            MouseInput::MoveRelative { dx, dy } => (MOUSE_TYPE_MOVE_RELATIVE, dx, dy),
             MouseInput::Down { button } => {
-                if self.pressed.contains(&button) {
-                    return Err(ApiError::new(
-                        409,
-                        codes::STATE_CONFLICT,
-                        "mouse button already pressed",
-                    ));
+                if !self.pressed.insert(button) {
+                    return Err(ApiError::state_conflict("mouse button already pressed"));
                 }
-                self.pressed.insert(button);
-                (button_bit(button) << 3) | crate::desk::input::MOUSE_TYPE_DOWN
+                ((button_bit(button) << 3) | MOUSE_TYPE_DOWN, 0, 0)
             }
             MouseInput::Up { button } => {
                 self.pressed.remove(&button);
-                (button_bit(button) << 3) | crate::desk::input::MOUSE_TYPE_UP
+                ((button_bit(button) << 3) | MOUSE_TYPE_UP, 0, 0)
             }
-            MouseInput::Wheel {
-                horizontal,
-                vertical,
-            } => {
-                return check(unsafe {
-                    yd_engine_mouse(crate::desk::input::MOUSE_TYPE_WHEEL, horizontal, vertical)
-                })
-            }
+            MouseInput::Wheel { horizontal, vertical } => (MOUSE_TYPE_WHEEL, horizontal, vertical),
         };
-        check(unsafe { yd_engine_mouse(mask, 0, 0) })
+        check(unsafe { yd_engine_mouse(mask, horizontal, vertical) })
     }
 
     fn key(&mut self, event: KeyInput) -> Result<(), ApiError> {
         match event {
             KeyInput::Text(text) => {
                 if text.len() > 4096 {
-                    return Err(ApiError::new(400, codes::INVALID_REQUEST, "text too long"));
+                    return Err(ApiError::invalid_request("text too long"));
                 }
                 let Ok(cstring) = std::ffi::CString::new(text) else {
-                    return Err(ApiError::new(
-                        400,
-                        codes::INVALID_REQUEST,
-                        "text contains NUL",
-                    ));
+                    return Err(ApiError::invalid_request("text contains NUL"));
                 };
                 check(unsafe { yd_engine_text(cstring.as_ptr()) })
             }
             KeyInput::Control { code, down } => {
-                let bit = match code {
-                    4 => 1,
-                    25 => 2,
-                    1 => 4,
-                    18 => 8,
-                    30 => 16,
-                    31 => 32,
-                    32 => 64,
-                    33 => 128,
-                    _ => 0,
-                };
+                let bit = crate::desk::control_keys::modifier_bit(code);
                 let modifiers = if down {
                     self.modifiers | bit
                 } else {
@@ -1014,8 +877,7 @@ impl InputSink for EngineInput {
             let _ = unsafe { yd_engine_key_with_modifiers(code, 0, 0) };
         }
         self.modifiers = 0;
-        let buttons: Vec<_> = self.pressed.drain().collect();
-        for button in buttons {
+        for button in self.pressed.drain() {
             let mask = (button_bit(button) << 3) | crate::desk::input::MOUSE_TYPE_UP;
             let _ = unsafe { yd_engine_mouse(mask, 0, 0) };
         }
@@ -1036,10 +898,6 @@ fn check(rc: i32) -> Result<(), ApiError> {
     if rc == YD_OK {
         Ok(())
     } else {
-        Err(ApiError::new(
-            400,
-            codes::INVALID_REQUEST,
-            "engine rejected input",
-        ))
+        Err(ApiError::invalid_request("engine rejected input"))
     }
 }

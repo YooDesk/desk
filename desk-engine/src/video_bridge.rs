@@ -240,7 +240,7 @@ pub fn subscribe(display: i32, conn: i32, fps: u32, bitrate: u32, decoding: crat
     let sub = librustdesk::ConnInner::new(conn, Some(tx), Some(tv));
     // 复用上游显示服务持续维护Wayland布局/uinput范围，而不是自建刷新线程。
     #[cfg(target_os = "linux")]
-    if std::env::var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1") {
+    if crate::product_env::enabled("ENGINE_USER_UINPUT") {
         let layout = state
             .layout
             .get_or_insert_with(librustdesk::display_service::new)
@@ -425,7 +425,7 @@ pub fn ack_v2(conn: i32, pts: i64) -> i32 {
 }
 
 fn trace_ack_rejection((relation,pending,retired,evictions):(&'static str,usize,usize,u64)) {
-    if std::env::var(format!("{}_MEDIA_V2_DIAGNOSTICS", env!("PRODUCT_ID").replace('-', "_"))).as_deref()!=Ok("1") {return;}
+    if !crate::product_env::enabled("MEDIA_V2_DIAGNOSTICS") {return;}
     static REPORTS: std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
     let ordinal=REPORTS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
     if ordinal<128 {
@@ -509,7 +509,7 @@ pub fn request_refresh(conn: i32) -> i32 {
         affected.push(id);
     }
     #[cfg(target_os = "linux")]
-    if recently_healthy && std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1") {
+    if recently_healthy && crate::product_env::enabled("ENGINE_DRM_ENABLED") {
         // 仅已有观众一秒内实收有效帧时标记主动重建；不清除零帧/失败降级状态。
         librustdesk::desk_adapter_drm_note_healthy_client_refresh(display as usize);
     }
@@ -697,7 +697,7 @@ pub fn unsubscribe(conn: i32) -> i32 {
     }
     drop(state);
     #[cfg(target_os = "linux")]
-    if recently_healthy && std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1") {
+    if recently_healthy && crate::product_env::enabled("ENGINE_DRM_ENABLED") {
         // 已实收新帧的正常退出也不是故障，否则无保留观众的重复连接同样误触发flapping。
         librustdesk::desk_adapter_drm_note_healthy_client_refresh(display as usize);
     }

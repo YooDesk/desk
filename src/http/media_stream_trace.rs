@@ -1,7 +1,8 @@
 //! Bounded stream exit metadata; no identities, payloads or arbitrary errors.
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub(super) enum Phase {
     Startup,
     Format,
@@ -16,25 +17,8 @@ pub(super) enum Phase {
     Cursor,
     Audio,
 }
-impl Phase {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Startup => "startup",
-            Self::Format => "format",
-            Self::Waiting => "waiting",
-            Self::Refresh => "refresh",
-            Self::Receive => "receive",
-            Self::Discard => "discard",
-            Self::Control => "control",
-            Self::Frame => "frame",
-            Self::Admission => "admission",
-            Self::FrameWrite => "frame-write",
-            Self::Cursor => "cursor",
-            Self::Audio => "audio",
-        }
-    }
-}
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub(super) enum End {
     StartupRefresh,
     FormatEnvelope,
@@ -64,40 +48,8 @@ pub(super) enum End {
     AudioEnvelope,
     AudioWrite,
     AudioClosed,
-}
-impl End {
-    fn label(self) -> &'static str {
-        match self {
-            Self::StartupRefresh => "startup-refresh",
-            Self::FormatEnvelope => "format-envelope",
-            Self::FormatWrite => "format-write",
-            Self::FenceTimeout => "fence-timeout",
-            Self::Refresh => "refresh",
-            Self::PeerClose => "peer-close",
-            Self::PeerEnd => "peer-end",
-            Self::Receive => "receive",
-            Self::PongWrite => "pong-write",
-            Self::Discard => "discard",
-            Self::FutureAck => "future-ack",
-            Self::UnexpectedFenceAck => "unexpected-fence-ack",
-            Self::PingWrite => "ping-write",
-            Self::InvalidControl => "invalid-control",
-            Self::Control => "control",
-            Self::UnexpectedMessage => "unexpected-message",
-            Self::FrameParse => "frame-parse",
-            Self::FrameShape => "frame-shape",
-            Self::Admission => "admission",
-            Self::FrameWriteDeadline => "frame-write-deadline",
-            Self::FrameWriteTransport => "frame-write-transport",
-            Self::FramesClosed => "frames-closed",
-            Self::CursorEnvelope => "cursor-envelope",
-            Self::CursorWrite => "cursor-write",
-            Self::CursorsClosed => "cursors-closed",
-            Self::AudioEnvelope => "audio-envelope",
-            Self::AudioWrite => "audio-write",
-            Self::AudioClosed => "audio-closed",
-        }
-    }
+    Panic,
+    FutureDropped,
 }
 static REPORTS: AtomicUsize = AtomicUsize::new(0);
 pub(super) struct Trace {
@@ -107,8 +59,8 @@ pub(super) struct Trace {
     end: Option<End>,
 }
 impl Trace {
-    pub(super) fn new() -> Self {
-        let ordinal = if std::env::var(format!("{}_MEDIA_V2_DIAGNOSTICS", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1") {
+    pub(super) fn new(enabled: bool) -> Self {
+        let ordinal = if enabled && crate::product_env::enabled("MEDIA_V2_DIAGNOSTICS") {
             let n = REPORTS.fetch_add(1, Ordering::Relaxed);
             (n < 128).then_some(n + 1)
         } else {
@@ -128,8 +80,8 @@ impl Trace {
         self.end = Some(end);
     }
     fn value(&self, panicking: bool) -> serde_json::Value {
-        serde_json::json!({"v":1,"stream":self.ordinal,"phase":self.phase.label(),
-            "end":self.end.map(End::label).unwrap_or(if panicking {"panic"}else{"future-dropped"}),
+        serde_json::json!({"v":1,"stream":self.ordinal,"phase":self.phase,
+            "end":self.end.unwrap_or(if panicking { End::Panic } else { End::FutureDropped }),
             "panicking":panicking,"elapsedMs":self.start.elapsed().as_millis(),
             "atUnixMs":SystemTime::now().duration_since(UNIX_EPOCH).map(|time|time.as_millis()).unwrap_or(0)})
     }

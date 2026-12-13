@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::json::{codes, ApiError};
+use crate::json::ApiError;
 
 /// 每个主体只保留最近两百条消息。
 pub const MAX_MESSAGES: usize = 200;
@@ -107,7 +107,7 @@ impl ChatRoom {
     /// 返回游标之后的有界快照，sequence 用于网页去重和界面刷新。
     pub fn read(&self, after: u64) -> Result<Value, ApiError> {
         if self.is_closed() {
-            return Err(ApiError::new(409, codes::STATE_CONFLICT, "chat is closed"));
+            return Err(ApiError::state_conflict("chat is closed"));
         }
         let history = self.history.lock().unwrap_or_else(|e| e.into_inner());
         Ok(
@@ -118,11 +118,7 @@ impl ChatRoom {
     /// UTF-8 字节限额和 NUL 检查先于历史写入，避免资源滥用。
     pub fn validate_text(text: &str) -> Result<(), ApiError> {
         if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES || text.contains('\0') {
-            return Err(ApiError::new(
-                400,
-                codes::INVALID_REQUEST,
-                "chat text must contain 1..4096 UTF-8 bytes without NUL",
-            ));
+            return Err(ApiError::invalid_request("chat text must contain 1..4096 UTF-8 bytes without NUL"));
         }
         Ok(())
     }
@@ -136,21 +132,17 @@ impl ChatRoom {
     ) -> Result<ChatMessage, ApiError> {
         Self::validate_text(text)?;
         if self.is_closed() {
-            return Err(ApiError::new(409, codes::STATE_CONFLICT, "chat is closed"));
+            return Err(ApiError::state_conflict("chat is closed"));
         }
         let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
         if self.is_closed() {
-            return Err(ApiError::new(409, codes::STATE_CONFLICT, "chat is closed"));
+            return Err(ApiError::state_conflict("chat is closed"));
         }
         if let Some(existing) = history.messages.iter().find(|m| m.message_id == id) {
             if existing.sender == sender && existing.text == text {
                 return Ok(existing.clone());
             }
-            return Err(ApiError::new(
-                409,
-                codes::STATE_CONFLICT,
-                "chat message id conflicts",
-            ));
+            return Err(ApiError::state_conflict("chat message id conflicts"));
         }
         let now = Instant::now();
         while history
@@ -161,11 +153,7 @@ impl ChatRoom {
             history.recent.pop_front();
         }
         if history.recent.len() >= 10 {
-            return Err(ApiError::new(
-                429,
-                codes::CAPACITY_EXCEEDED,
-                "chat rate limit",
-            ));
+            return Err(ApiError::capacity_exceeded("chat rate limit"));
         }
         history.recent.push_back(now);
         history.sequence += 1;
@@ -191,31 +179,27 @@ impl ChatRoom {
                     .as_u64()
                     .filter(|n| *n <= 9_007_199_254_740_991)
                     .ok_or_else(|| {
-                        ApiError::new(400, codes::INVALID_REQUEST, "invalid chat cursor")
+                        ApiError::invalid_request("invalid chat cursor")
                     })?;
                 self.read(after)
             }
             Some("chat.send") => {
                 if read_only {
-                    return Err(ApiError::new(403, codes::FORBIDDEN, "session is view-only"));
+                    return Err(ApiError::forbidden("session is view-only"));
                 }
                 let id = value["message_id"]
                     .as_str()
                     .and_then(|s| uuid::Uuid::parse_str(s).ok())
                     .ok_or_else(|| {
-                        ApiError::new(400, codes::INVALID_REQUEST, "invalid chat message id")
+                        ApiError::invalid_request("invalid chat message id")
                     })?;
                 let text = value["text"].as_str().ok_or_else(|| {
-                    ApiError::new(400, codes::INVALID_REQUEST, "missing chat text")
+                    ApiError::invalid_request("missing chat text")
                 })?;
                 Self::validate_text(text)?;
                 Ok(json!({"message": self.append(id, "viewer", text)?}))
             }
-            _ => Err(ApiError::new(
-                400,
-                codes::INVALID_REQUEST,
-                "unknown chat action",
-            )),
+            _ => Err(ApiError::invalid_request("unknown chat action")),
         }
     }
 }

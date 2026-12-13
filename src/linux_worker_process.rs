@@ -81,11 +81,11 @@ impl Worker {
             .env("HOME", "/root")
             .env("USER", "root")
             .env("LOGNAME", "root")
-            .env(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_")), &self.namespace)
-            .env(format!("{}_ENGINE_HELPER_UID", env!("PRODUCT_ID").replace('-', "_")), self.desktop.uid.to_string())
-            .env(format!("{}_ENGINE_HELPER_GID", env!("PRODUCT_ID").replace('-', "_")), self.desktop.gid.to_string());
+            .env(crate::product_env::name("ENGINE_NAMESPACE"), &self.namespace)
+            .env(crate::product_env::name("ENGINE_HELPER_UID"), self.desktop.uid.to_string())
+            .env(crate::product_env::name("ENGINE_HELPER_GID"), self.desktop.gid.to_string());
         if probe {
-            command.env(format!("{}_ENGINE_HELPER_DRM_PROBE_ONLY", env!("PRODUCT_ID").replace('-', "_")), "1");
+            command.env(crate::product_env::name("ENGINE_HELPER_DRM_PROBE_ONLY"), "1");
         }
         identity(&mut command, None)?;
         self.helper = Some(command.spawn()?);
@@ -112,13 +112,13 @@ impl Worker {
         let mut command = base("--rustdesk-worker", socket)?;
         command
             .envs(&self.desktop.env)
-            .env(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_")), &self.namespace)
+            .env(crate::product_env::name("ENGINE_NAMESPACE"), &self.namespace)
             .env(
-                format!("{}_ENGINE_SERVICE_NAME", env!("PRODUCT_ID").replace('-', "_")),
-                std::env::var(format!("{}_NATIVE_SERVICE_NAME", env!("PRODUCT_ID").replace('-', "_"))).map_err(io::Error::other)?,
+                crate::product_env::name("ENGINE_SERVICE_NAME"),
+                crate::product_env::var("NATIVE_SERVICE_NAME").map_err(io::Error::other)?,
             )
             .env(
-                format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_")),
+                crate::product_env::name("ENGINE_DRM_ENABLED"),
                 if self.drm { "1" } else { "0" },
             );
         if self._input.available()
@@ -128,7 +128,7 @@ impl Worker {
                 .get("XDG_SESSION_TYPE")
                 .is_some_and(|kind| kind == "wayland")
         {
-            command.env(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_")), "1");
+            command.env(crate::product_env::name("ENGINE_USER_UINPUT"), "1");
         }
         identity(&mut command, Some(&self.desktop))?;
         if self.x11 {
@@ -244,7 +244,7 @@ fn identity(command: &mut Command, desktop: Option<&Desktop>) -> io::Result<()> 
 pub(super) fn spawn(desktop: Desktop, records: &Path) -> io::Result<Worker> {
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let namespace = format!("{}DeskEngine-{}", env!("PRODUCT_ID"), &nonce[..24]);
-    let service = std::env::var(format!("{}_NATIVE_SERVICE_NAME", env!("PRODUCT_ID").replace('-', "_"))).map_err(io::Error::other)?;
+    let service = crate::product_env::var("NATIVE_SERVICE_NAME").map_err(io::Error::other)?;
     let input = super::super::linux_uinput_access::acquire(desktop.uid, &desktop.groups, &service)?;
     let x11 = if desktop
         .env
@@ -382,7 +382,7 @@ fn trusted_worker_directory(path: &Path, mode: u32) -> io::Result<()> {
 }
 
 pub(super) fn records() -> io::Result<PathBuf> {
-    let name = std::env::var(format!("{}_NATIVE_SERVICE_NAME", env!("PRODUCT_ID").replace('-', "_"))).map_err(io::Error::other)?;
+    let name = crate::product_env::var("NATIVE_SERVICE_NAME").map_err(io::Error::other)?;
     if name.is_empty()
         || matches!(name.as_str(), "." | "..")
         || !name

@@ -8,6 +8,7 @@
 #[path = "../frontend/rust/backend/access.rs"]
 pub mod access;
 pub mod business;
+#[path = "../frontend/rust/backend/config.rs"]
 pub mod config;
 #[path = "../frontend/rust/backend/connections.rs"]
 pub mod connections;
@@ -15,6 +16,8 @@ pub mod desk;
 pub mod http;
 #[path = "../frontend/rust/backend/json.rs"]
 pub mod json;
+#[path = "../frontend/rust/product_env.rs"]
+mod product_env;
 pub mod proto;
 #[path = "../frontend/rust/backend/timefmt.rs"]
 pub mod timefmt;
@@ -40,6 +43,9 @@ mod linux_x11_probe;
 mod macos_worker_host;
 #[path = "../frontend/rust/plugin_abi.rs"]
 mod plugin_abi;
+mod desktop_runtime;
+const PLUGIN_ID: &std::ffi::CStr = c"desk";
+#[path = "../frontend/rust/plugin_runtime.rs"]
 mod plugin_runtime;
 #[path = "../frontend/rust/backend/remote_access.rs"]
 mod remote_access;

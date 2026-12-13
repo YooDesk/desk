@@ -1,5 +1,5 @@
 //! Shared bounded desktop-worker codec and native dispatch.
-use super::{rpc::Reply, EngineBackend};
+use super::{rpc::Reply, video_poll::PollVersion, EngineBackend};
 use crate::desk::{Backend, InputSink};
 use crate::json::{codes, ApiError};
 use serde_json::{json, Value};
@@ -13,7 +13,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 fn engine_error() -> ApiError {
-    ApiError::new(503, codes::DESK_ENGINE, "desktop worker operation failed")
+    ApiError::desk_engine("desktop worker operation failed")
 }
 fn u32_arg(args: &Value, name: &str) -> Result<u32, ApiError> {
     args[name].as_u64().and_then(|value| u32::try_from(value).ok()).ok_or_else(engine_error)
@@ -28,7 +28,7 @@ fn poll_v3_conn(args:&Value)->Result<i32,ApiError> {
 }
 
 fn file_cursor(args: &Value) -> Result<(i32, i32, u64), ApiError> {
-    let invalid = || ApiError::new(400, codes::INVALID_REQUEST, "invalid file cursor");
+    let invalid = || ApiError::invalid_request("invalid file cursor");
     let object = args.as_object().ok_or_else(invalid)?;
     if object.len() != 3 {
         return Err(invalid());
@@ -78,6 +78,81 @@ pub(crate) fn read_frame<S: Read + Write>(file: &mut S) -> io::Result<(Value, Ve
     ))
 }
 
+fn handshake_error() -> io::Error {
+    invalid(if cfg!(windows) { "desktop worker handshake" } else { "desktop IPC protocol" })
+}
+
+pub(crate) fn greet_worker(stream: &mut (impl Read + Write)) -> io::Result<()> {
+    let nonce: [u8; 32] = rand::random();
+    write_frame(stream, &json!({"v":1,"op":"hello"}), &nonce)?;
+    let (ready, echo) = read_frame(stream)?;
+    if ready != json!({"v":1,"op":"ready"}) || echo != nonce {
+        return Err(handshake_error());
+    }
+    Ok(())
+}
+
+pub(crate) fn answer_parent(
+    stream: &mut (impl Read + Write),
+    initialize: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let (hello, nonce) = read_frame(stream)?;
+    if hello != json!({"v":1,"op":"hello"}) || nonce.len() != 32 {
+        return Err(handshake_error());
+    }
+    initialize()?;
+    write_frame(stream, &json!({"v":1,"op":"ready"}), &nonce)
+}
+
+fn check_binary(op: &str, bytes: &[u8]) -> io::Result<()> {
+    use crate::clipboard_wire::{decode, Content};
+    let valid = match op {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "file.write" => !bytes.is_empty() && bytes.len() <= crate::desk::FILE_BLOCK_BYTES,
+        "clipboard.write" => matches!(decode(bytes), Ok(Content::Text(_) | Content::Image { .. })),
+        _ => false,
+    };
+    valid.then_some(()).ok_or_else(|| invalid("IPC binary payload"))
+}
+
+pub(crate) fn exchange(
+    file: &mut (impl Read + Write),
+    id: u64,
+    op: &str,
+    args: Value,
+    payload: Option<&[u8]>,
+) -> io::Result<Result<Reply, ApiError>> {
+    if let Some(bytes) = payload {
+        check_binary(op, bytes)?;
+        write_frame(file, &json!({"v":1,"id":id,"op":op,"binary":true,"args":args}), bytes)?;
+    } else {
+        let bytes = serde_json::to_vec(&args).map_err(|_| invalid("IPC request"))?;
+        write_frame(file, &json!({"v":1,"id":id,"op":op}), &bytes)?;
+    }
+    let (mut metadata, bytes) = read_frame(file)?;
+    if metadata["v"] != 1 || metadata["id"] != id {
+        return Err(invalid("IPC response binding"));
+    }
+    if metadata["error"] == true {
+        let error: Value = serde_json::from_slice(&bytes).map_err(|_| invalid("IPC error"))?;
+        let fallback = if cfg!(windows) { "desktop worker operation failed" } else { "desktop operation failed" };
+        return Ok(Err(ApiError::new(
+            error["status"].as_u64().unwrap_or(503) as u16,
+            codes::DESK_ENGINE,
+            error["message"].as_str().unwrap_or(fallback),
+        )));
+    }
+    let reply = if metadata["json"] == true {
+        Reply {
+            value: serde_json::from_slice(&bytes).map_err(|_| invalid("IPC value"))?,
+            bytes: Vec::new(),
+        }
+    } else {
+        Reply { value: metadata["value"].take(), bytes }
+    };
+    Ok(Ok(reply))
+}
+
 pub(crate) fn serve<S: Read + Write>(file: &mut S) -> io::Result<()> {
     serve_with_policy(file, false)
 }
@@ -104,13 +179,7 @@ fn serve_with_policy<S: Read + Write>(file: &mut S, login_window: bool) -> io::R
         let op = request["op"].as_str().unwrap_or("");
         let binary = request["binary"] == true;
         let args: Value = if binary {
-            let valid = match op {
-                "file.write" => cfg!(any(target_os = "linux", target_os = "macos")) && !bytes.is_empty() && bytes.len() <= 128 * 1024,
-                "clipboard.write" => crate::clipboard_wire::decode(&bytes).is_ok()
-                    && !matches!(crate::clipboard_wire::decode(&bytes), Ok(crate::clipboard_wire::Content::Empty)),
-                _ => false,
-            };
-            if !valid { return Err(invalid("IPC binary payload")); }
+            check_binary(op, &bytes)?;
             request["args"].clone()
         } else {
             serde_json::from_slice(&bytes).map_err(|_| invalid("IPC args"))?
@@ -129,10 +198,7 @@ fn serve_with_policy<S: Read + Write>(file: &mut S, login_window: bool) -> io::R
             })
         } else if login_window && op == "poll_audio" {
             // 登录窗口明确没有音频，返回空队列，避免媒体轮询持续报错。
-            Ok(Reply {
-                value: Value::Null,
-                bytes: Vec::new(),
-            })
+            Ok(Reply::default())
         } else if login_window
             && !matches!(
                 op,
@@ -163,22 +229,15 @@ fn serve_with_policy<S: Read + Write>(file: &mut S, login_window: bool) -> io::R
             )
             && !(op == "endpoint" && args["value"]["action"] == "capabilities")
         {
-            Err(ApiError::new(
-                403,
-                codes::FORBIDDEN,
-                "unavailable at the login window",
-            ))
+            Err(ApiError::forbidden("unavailable at the login window"))
         } else if binary && op == "clipboard.write" {
-            super::clipboard_packet_native(&bytes).map(|_| Reply { value: Value::Null, bytes: Vec::new() })
+            super::clipboard_packet_native(&bytes).map(|_| Reply::default())
         } else if binary {
             file_cursor(&args)
                 .and_then(|(conn, transfer, offset)| {
                     super::rpc::write_file_block_native(conn, transfer, offset, &bytes)
                 })
-                .map(|()| Reply {
-                    value: Value::Null,
-                    bytes: Vec::new(),
-                })
+                .map(|()| Reply::default())
         } else {
             dispatch(&engine, op, args, &mut inputs, &mut next_input)
         };
@@ -215,6 +274,7 @@ fn dispatch(
     next_input: &mut u64,
 ) -> Result<Reply, ApiError> {
     let conn = i32::try_from(args["conn"].as_i64().unwrap_or(0)).map_err(|_| engine_error())?;
+    let timestamp = || args["pts"].as_i64().ok_or_else(engine_error);
     let mut value = Value::Null;
     let mut bytes = Vec::new();
     match op {
@@ -254,11 +314,11 @@ fn dispatch(
         "unsubscribe_conn" => engine.unsubscribe_conn(conn)?,
         "replay_keyframe" => engine.replay_keyframe(conn)?,
         "replay_cursor" => engine.replay_cursor(conn)?,
-        "ack_video" => engine.ack_video(conn, args["pts"].as_i64().ok_or_else(engine_error)?)?,
-        "ack_video_strict" => engine.ack_video_strict(conn, args["pts"].as_i64().ok_or_else(engine_error)?)?,
-        "ack_video_v2" => { value=json!(engine.ack_video_v2(conn,args["pts"].as_i64().ok_or_else(engine_error)?)?); }
+        "ack_video" => engine.ack_video(conn, timestamp()?)?,
+        "ack_video_strict" => engine.ack_video_strict(conn, timestamp()?)?,
+        "ack_video_v2" => { value=json!(engine.ack_video_v2(conn,timestamp()?)?); }
         "video_is_fetched" => {
-            value = json!(engine.video_is_fetched(conn, args["pts"].as_i64().ok_or_else(engine_error)?)?);
+            value = json!(engine.video_is_fetched(conn, timestamp()?)?);
         }
         "discard_video" => {
             let values = args["pts"].as_array().filter(|v| !v.is_empty() && v.len() <= 16)
@@ -275,15 +335,13 @@ fn dispatch(
                 value = json!({"present":true,"key":key,"pts":pts});
             }
         }
-        "poll_v2" => {
-            if let Some(packet) = engine.poll_encoded_native_v2(conn, Duration::ZERO)? {
-                bytes = packet.data;
-                value = json!({"present":true,"key":packet.key,"pts":packet.pts,"codec":packet.codec as u32});
-            } else { value = json!({"present":false}); }
-        }
-        "poll_v3" => {
-            let conn=poll_v3_conn(&args)?;
-            return Ok(super::video_poll::encode(engine.poll_encoded_native_v3(conn,Duration::ZERO)?));
+        "poll_v2" | "poll_v3" => {
+            let (version, conn) = if op == "poll_v3" {
+                (PollVersion::V3, poll_v3_conn(&args)?)
+            } else {
+                (PollVersion::V2, conn)
+            };
+            return Ok(version.encode(engine.poll_encoded_native(conn, Duration::ZERO, version)?));
         }
         "poll_cursor" => {
             if let Some((cursor, shape)) = engine.poll_cursor(conn)? {
@@ -299,11 +357,7 @@ fn dispatch(
         }
         "input.create" => {
             if inputs.len() >= 64 {
-                return Err(ApiError::new(
-                    429,
-                    codes::CAPACITY_EXCEEDED,
-                    "desktop input limit",
-                ));
+                return Err(ApiError::capacity_exceeded("desktop input limit"));
             }
             let id = *next_input;
             *next_input += 1;
@@ -313,21 +367,15 @@ fn dispatch(
         "input.mouse" | "input.key" | "input.release" | "input.drop" => {
             let id = args["id"].as_u64().ok_or_else(engine_error)?;
             let input = inputs.get_mut(&id).ok_or_else(engine_error)?;
-            if op == "input.mouse" {
-                input.mouse(
-                    serde_json::from_value(args["event"].clone()).map_err(|_| engine_error())?,
-                )?;
-            }
-            if op == "input.key" {
-                input.key(
-                    serde_json::from_value(args["event"].clone()).map_err(|_| engine_error())?,
-                )?;
-            }
-            if op == "input.release" || op == "input.drop" {
-                input.release_all();
-            }
-            if op == "input.drop" {
-                inputs.remove(&id);
+            match op {
+                "input.mouse" => input.mouse(serde_json::from_value(args["event"].clone()).map_err(|_| engine_error())?)?,
+                "input.key" => input.key(serde_json::from_value(args["event"].clone()).map_err(|_| engine_error())?)?,
+                _ => {
+                    input.release_all();
+                    if op == "input.drop" {
+                        inputs.remove(&id);
+                    }
+                }
             }
         }
         "endpoint" => {
@@ -338,11 +386,7 @@ fn dispatch(
                 && !(cfg!(any(target_os = "linux", target_os = "macos"))
                     && action.starts_with("files."))
             {
-                return Err(ApiError::new(
-                    403,
-                    codes::FORBIDDEN,
-                    "operation belongs to service parent",
-                ));
+                return Err(ApiError::forbidden("operation belongs to service parent"));
             }
             #[cfg(windows)]
             if matches!(action, "clipboard.read" | "clipboard.write") {
@@ -351,11 +395,7 @@ fn dispatch(
             value = engine.endpoint(conn, &args["value"])?;
         }
         _ => {
-            return Err(ApiError::new(
-                400,
-                codes::INVALID_REQUEST,
-                "unknown desktop IPC operation",
-            ))
+            return Err(ApiError::invalid_request("unknown desktop IPC operation"))
         }
     }
     Ok(Reply { value, bytes })
@@ -510,6 +550,64 @@ mod tests {
         }
         assert!(inputs.is_empty());
     }
+    #[test]
+    fn worker_only_replies_after_valid_hello_and_successful_initialization() {
+        let hello = |size| {
+            let mut wire = io::Cursor::new(Vec::new());
+            write_frame(&mut wire, &json!({"v":1,"op":"hello"}), &vec![9; size]).unwrap();
+            wire.set_position(0);
+            wire
+        };
+        assert!(answer_parent(&mut hello(31), || panic!()).is_err());
+        let mut wire = hello(32);
+        let offset = wire.get_ref().len() as u64;
+        assert!(answer_parent(&mut wire, || Err(io::Error::other("failed"))).is_err());
+        assert_eq!(wire.get_ref().len() as u64, offset);
+        wire.set_position(0);
+        answer_parent(&mut wire, || Ok(())).unwrap();
+        wire.set_position(offset);
+        assert_eq!(read_frame(&mut wire).unwrap(), (json!({"v":1,"op":"ready"}), vec![9; 32]));
+    }
+
+    #[test]
+    fn worker_exchange_keeps_business_errors_separate_from_broken_frames() {
+        let exchange_with = |metadata: Value, payload: &[u8]| {
+            let mut wire = io::Cursor::new(Vec::new());
+            write_frame(&mut wire, &json!({"v":1,"id":7,"op":"displays"}), b"{}").unwrap();
+            write_frame(&mut wire, &metadata, payload).unwrap();
+            let expected = wire.get_ref().clone();
+            wire.set_position(0);
+            let result = exchange(&mut wire, 7, "displays", json!({}), None);
+            assert_eq!(wire.into_inner(), expected);
+            result
+        };
+        let reply = exchange_with(json!({"v":1,"id":7,"json":true}), b"[1]").unwrap().unwrap();
+        assert_eq!(reply.value, json!([1]));
+        assert!(reply.bytes.is_empty());
+        let reply = exchange_with(json!({"v":1,"id":7,"value":42}), b"data").unwrap().unwrap();
+        assert_eq!(reply.value, 42);
+        assert_eq!(reply.bytes, b"data");
+        let denied = exchange_with(json!({"v":1,"id":7,"error":true}), br#"{"status":403}"#);
+        assert_eq!(denied.unwrap().err().unwrap().status, 403);
+        assert!(exchange_with(json!({"v":1,"id":8}), b"").is_err());
+        assert!(exchange_with(json!({"v":1,"id":7,"json":true}), b"[").is_err());
+    }
+
+    #[test]
+    fn binary_worker_requests_are_limited_to_platform_operations() {
+        use crate::clipboard_wire::{encode, Content};
+        let text = encode(Content::Text("sample")).unwrap();
+        let empty = encode(Content::Empty).unwrap();
+        assert!(check_binary("clipboard.write", &text).is_ok());
+        assert!(check_binary("clipboard.write", &empty).is_err());
+        assert!(check_binary("clipboard.write", b"invalid").is_err());
+        assert!(check_binary("clipboard.read", &text).is_err());
+        assert!(check_binary("file.write", &[]).is_err());
+        assert!(check_binary("file.write", &vec![0; 128 * 1024 + 1]).is_err());
+        assert_eq!(check_binary("file.write", &vec![0; 128 * 1024]).is_ok(),
+            cfg!(any(target_os = "linux", target_os = "macos")));
+    }
+
     #[test]
     fn codec_preserves_full_endpoint_payload_and_rejects_untrusted_lengths() {
         let payload = vec![0x5a; 24 << 20];

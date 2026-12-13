@@ -87,19 +87,11 @@ impl AndroidInput {
             return Err(super::unsupported());
         }
         if input.1.len() >= 128 {
-            return Err(ApiError::new(
-                429,
-                codes::CAPACITY_EXCEEDED,
-                "Android input queue is full",
-            ));
+            return Err(ApiError::capacity_exceeded("Android input queue is full"));
         }
         let bytes = value.to_string().into_bytes();
         if bytes.len() > 8192 {
-            return Err(ApiError::new(
-                400,
-                codes::INVALID_REQUEST,
-                "Android input event is too large",
-            ));
+            return Err(ApiError::invalid_request("Android input event is too large"));
         }
         input.1.push_back(bytes);
         Ok(())

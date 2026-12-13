@@ -27,7 +27,7 @@ impl Drop for Lease {
 }
 // 服务名只能由已认证父环境提供；临时清单根使用与公开文件 API 相同的内部路径禁用前缀。
 fn directory() -> io::Result<Option<PathBuf>> {
-    let Some(name) = std::env::var_os(format!("{}_ENGINE_SERVICE_NAME", env!("PRODUCT_ID").replace('-', "_"))) else {
+    let Some(name) = crate::product_env::var_os("ENGINE_SERVICE_NAME") else {
         return Ok(None);
     };
     let name = name

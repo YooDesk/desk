@@ -22,32 +22,27 @@ use winapi::um::winuser::{
 };
 
 use crate::desk::{Clipboard, ClipboardContent};
-use crate::json::{codes, ApiError};
+use crate::json::ApiError;
 
 /// Windows 剪贴板访问器。
 ///
 /// 不持有任何全局锁或句柄；每次 `read`/`write` 独立打开剪贴板，避免长时间占用
 /// 影响用户其它程序。
+#[derive(Default)]
 pub struct WinClipboard;
 
 impl WinClipboard {
     /// 创建访问器。
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 
     fn open(&self) -> Result<ClipboardGuard, ApiError> {
         let ok = unsafe { OpenClipboard(std::ptr::null_mut() as HWND) };
         if ok == 0 {
-            return Err(ApiError::new(503, codes::DESK_ENGINE, "clipboard is busy").retryable(true));
+            return Err(ApiError::desk_engine("clipboard is busy").retryable(true));
         }
         Ok(ClipboardGuard)
-    }
-}
-
-impl Default for WinClipboard {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -83,11 +78,7 @@ impl Clipboard for WinClipboard {
         unsafe {
             // 返回值 0 表示失败；有些环境（如会话未连接）会拒绝清空剪贴板。
             if EmptyClipboard() == 0 {
-                return Err(ApiError::new(
-                    503,
-                    codes::DESK_ENGINE,
-                    "clipboard is not writable",
-                ));
+                return Err(ApiError::desk_engine("clipboard is not writable"));
             }
             match content {
                 ClipboardContent::Text(text) => write_text(text),
@@ -211,31 +202,19 @@ unsafe fn write_text(text: &str) -> Result<(), ApiError> {
     let bytes = units.len() * size_of::<u16>();
     let memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
     if memory.is_null() {
-        return Err(ApiError::new(
-            503,
-            codes::DESK_ENGINE,
-            "clipboard allocation failed",
-        ));
+        return Err(ApiError::desk_engine("clipboard allocation failed"));
     }
     let ptr = GlobalLock(memory) as *mut u16;
     if ptr.is_null() {
         GlobalFree(memory);
-        return Err(ApiError::new(
-            503,
-            codes::DESK_ENGINE,
-            "clipboard lock failed",
-        ));
+        return Err(ApiError::desk_engine("clipboard lock failed"));
     }
     std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
     GlobalUnlock(memory);
     // 成功后所有权交给系统，不能再释放。
     if SetClipboardData(CF_UNICODETEXT, memory as *mut _).is_null() {
         GlobalFree(memory);
-        return Err(ApiError::new(
-            503,
-            codes::DESK_ENGINE,
-            "clipboard write failed",
-        ));
+        return Err(ApiError::desk_engine("clipboard write failed"));
     }
     Ok(())
 }
@@ -244,18 +223,10 @@ unsafe fn write_text(text: &str) -> Result<(), ApiError> {
 unsafe fn write_dib(width: u32, height: u32, rgba: &[u8]) -> Result<(), ApiError> {
     use winapi::um::wingdi::{BITMAPINFOHEADER, BI_RGB};
     if width == 0 || height == 0 || rgba.len() != (width * height * 4) as usize {
-        return Err(ApiError::new(
-            400,
-            codes::INVALID_REQUEST,
-            "image size mismatch",
-        ));
+        return Err(ApiError::invalid_request("image size mismatch"));
     }
     if width > 8192 || height > 8192 {
-        return Err(ApiError::new(
-            400,
-            codes::INVALID_REQUEST,
-            "image too large",
-        ));
+        return Err(ApiError::invalid_request("image too large"));
     }
     let stride = (width as usize * 4 + 3) & !3;
     let pixel_bytes = stride * height as usize;
@@ -263,20 +234,12 @@ unsafe fn write_dib(width: u32, height: u32, rgba: &[u8]) -> Result<(), ApiError
     let total = header_bytes + pixel_bytes;
     let memory = GlobalAlloc(GMEM_MOVEABLE, total);
     if memory.is_null() {
-        return Err(ApiError::new(
-            503,
-            codes::DESK_ENGINE,
-            "clipboard allocation failed",
-        ));
+        return Err(ApiError::desk_engine("clipboard allocation failed"));
     }
     let base = GlobalLock(memory) as *mut u8;
     if base.is_null() {
         GlobalFree(memory);
-        return Err(ApiError::new(
-            503,
-            codes::DESK_ENGINE,
-            "clipboard lock failed",
-        ));
+        return Err(ApiError::desk_engine("clipboard lock failed"));
     }
     let header = BITMAPINFOHEADER {
         biSize: header_bytes as u32,
@@ -310,11 +273,7 @@ unsafe fn write_dib(width: u32, height: u32, rgba: &[u8]) -> Result<(), ApiError
     GlobalUnlock(memory);
     if SetClipboardData(CF_DIB, memory as *mut _).is_null() {
         GlobalFree(memory);
-        return Err(ApiError::new(
-            503,
-            codes::DESK_ENGINE,
-            "clipboard write failed",
-        ));
+        return Err(ApiError::desk_engine("clipboard write failed"));
     }
     Ok(())
 }

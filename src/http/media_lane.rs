@@ -3,10 +3,10 @@ use axum::extract::ws::Message;
 use crate::media_wire::{ENVELOPE, MAX_FRAME};
 
 pub(super) struct StreamWire {
-    enabled: bool,
+    pub(super) enabled: bool,
     epoch: u32,
     bootstrap_pts: Option<i64>,
-    nal_diagnostics: Option<NalDiagnostics>,
+    nal_diagnostics: Option<Box<NalDiagnostics>>,
 }
 
 struct NalDiagnostics {
@@ -73,9 +73,9 @@ fn h264_nal_bytes(data: &[u8]) -> Option<NalCounts> {
 
 impl StreamWire {
     pub fn new(enabled: bool) -> Self { Self {enabled, epoch:0, bootstrap_pts:None,
-        nal_diagnostics: std::env::var_os(format!("{}_H264_NAL_DIAGNOSTICS", env!("PRODUCT_ID").replace('-', "_"))).map(|_| NalDiagnostics {
+        nal_diagnostics: crate::product_env::var_os("H264_NAL_DIAGNOSTICS").map(|_| Box::new(NalDiagnostics {
             reported:std::time::Instant::now(),frames:0,bytes:0,unknown:0,nal_bytes:[0;32],
-            vcl_ref_bytes:[0;4],non_reference_pieces:0,reference_pieces:0})} }
+            vcl_ref_bytes:[0;4],non_reference_pieces:0,reference_pieces:0}))} }
 
     pub fn observe_h264(&mut self, bytes: &[u8]) {
         let Some(stats) = &mut self.nal_diagnostics else { return; };

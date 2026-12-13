@@ -56,8 +56,8 @@ pub(super) fn flags() -> u32 {
 /// 只在本产品用户态Wayland角色使用Portal，DRM profile始终不发起Portal请求。
 pub(super) fn enabled() -> bool {
     std::env::var("RUSTDESK_FORCED_DISPLAY_SERVER").as_deref() == Ok("wayland")
-        && std::env::var_os(format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_"))).is_some()
-        && std::env::var(format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_"))).as_deref() != Ok("1")
+        && crate::product_env::var_os("ENGINE_NAMESPACE").is_some()
+        && !crate::product_env::enabled("ENGINE_DRM_ENABLED")
 }
 /// 状态查询必须立即返回；失败不会自动重复弹窗，显式重建worker后才再次请求。
 pub(super) fn ready() -> bool {
@@ -78,7 +78,7 @@ pub(super) fn geometry() -> Result<Option<Vec<[i32; 4]>>, String> {
 }
 /// 仅Portal输入复用D-Bus连接；uinput及X11路径不取得该锁。
 pub(super) fn input_io() -> Option<std::sync::MutexGuard<'static, ()>> {
-    (enabled() && std::env::var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_"))).as_deref() != Ok("1"))
+    (enabled() && !crate::product_env::enabled("ENGINE_USER_UINPUT"))
         .then(|| IO.lock().unwrap())
 }
 /// 已授权的Portal剪贴板保持与画面同一session；不读取上游随机目录中的token。
@@ -123,7 +123,7 @@ fn token_path() -> Result<PathBuf, String> {
     }
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("missing graphical HOME")?);
     let service =
-        std::env::var(format!("{}_ENGINE_SERVICE_NAME", env!("PRODUCT_ID").replace('-', "_"))).map_err(|_| "missing service identity")?;
+        crate::product_env::var("ENGINE_SERVICE_NAME").map_err(|_| "missing service identity")?;
     if !home.is_absolute()
         || service.is_empty()
         || service.len() > 80
@@ -524,11 +524,11 @@ mod tests {
         let conn = Arc::new(SyncConnection::new_session().unwrap());
         std::env::set_var("RUSTDESK_FORCED_DISPLAY_SERVER", "wayland");
         std::env::set_var(
-            format!("{}_ENGINE_NAMESPACE", env!("PRODUCT_ID").replace('-', "_")),
+            crate::product_env::name("ENGINE_NAMESPACE"),
             "desk-engine-geometry-test",
         );
-        std::env::set_var(format!("{}_ENGINE_DRM_ENABLED", env!("PRODUCT_ID").replace('-', "_")), "0");
-        std::env::remove_var(format!("{}_ENGINE_USER_UINPUT", env!("PRODUCT_ID").replace('-', "_")));
+        std::env::set_var(crate::product_env::name("ENGINE_DRM_ENABLED"), "0");
+        std::env::remove_var(crate::product_env::name("ENGINE_USER_UINPUT"));
         assert!(SESSION
             .set(Session {
                 conn,

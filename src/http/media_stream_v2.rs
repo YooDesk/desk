@@ -16,14 +16,9 @@ pub(super) enum ReferenceSource {
 pub(super) const WS_PROTOCOL: &str = "raccess.media-ws.v2";
 pub(super) const RESET_FENCE_PROTOCOL: &str = "raccess.media-reset-fence.v1";
 
-#[derive(Clone,Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 enum FenceStage { Begun, Written, WriteFailed, AckReceived, SdkRefreshed }
-impl FenceStage {
-    fn label(self)->&'static str {match self {
-        Self::Begun=>"begun",Self::Written=>"written",Self::WriteFailed=>"write-failed",
-        Self::AckReceived=>"ack-received",Self::SdkRefreshed=>"sdk-refreshed",
-    }}
-}
 
 #[derive(Default)]
 pub(super) struct StreamV2 {
@@ -57,7 +52,7 @@ impl Drop for StreamV2 {
     fn drop(&mut self) {
         // Opt-in, bounded metadata only: no identities or payload.
         static REPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if std::env::var(format!("{}_MEDIA_V2_DIAGNOSTICS", env!("PRODUCT_ID").replace('-', "_"))).as_deref() == Ok("1") &&
+        if crate::product_env::enabled("MEDIA_V2_DIAGNOSTICS") &&
             REPORTS.try_update(std::sync::atomic::Ordering::Relaxed,
                 std::sync::atomic::Ordering::Relaxed, |n| (n < 128).then_some(n + 1)).is_ok() {
             let (pending,retired,evictions,drained)=self.ledger.ack_counters();
@@ -86,12 +81,12 @@ impl StreamV2 {
     fn record_fence_stage(&mut self,stage:FenceStage,now:std::time::Instant) {
         let Some((fence,since))=self.pending_fence else {return;};
         if self.fence_trace.len()==64 {self.fence_trace.pop_front();}
-        self.fence_trace.push_back(serde_json::json!({"fence":fence,"stage":stage.label(),
+        self.fence_trace.push_back(serde_json::json!({"fence":fence,"stage":stage,
             "elapsedMs":now.saturating_duration_since(since).as_millis(),
             "atUnixMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()}));
     }
     fn trace_fence(&mut self,stage:FenceStage) {
-        if std::env::var(format!("{}_MEDIA_V2_DIAGNOSTICS", env!("PRODUCT_ID").replace('-', "_"))).as_deref()==Ok("1") {
+        if crate::product_env::enabled("MEDIA_V2_DIAGNOSTICS") {
             self.record_fence_stage(stage,std::time::Instant::now());
         }
     }

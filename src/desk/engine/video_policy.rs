@@ -1,10 +1,10 @@
 //! Private worker policy contract; never accepts a browser capability as proof.
-use crate::json::{ApiError, codes};
+use crate::json::ApiError;
 use serde_json::{json, Value};
 pub const FEATURE: &str = "video.reference-policy.v1";
 
 pub(super) fn parse(value: &Value) -> Result<u32, ApiError> {
-    let invalid = || ApiError::new(400, codes::INVALID_REQUEST, "invalid video reference policy");
+    let invalid = || ApiError::invalid_request("invalid video reference policy");
     let fields = value.as_object().filter(|v| v.len() == 3).ok_or_else(invalid)?;
     if fields.get("version").and_then(Value::as_u64) != Some(1)
         || fields.get("reserved").and_then(Value::as_u64) != Some(0) { return Err(invalid()); }

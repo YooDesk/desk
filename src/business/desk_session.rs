@@ -24,6 +24,61 @@ use crate::desk::{Backend, InputSink};
 use crate::desk::video_codec_tag::VideoCodec;
 use crate::json::{codes, ApiError};
 
+fn endpoint_rule(action: &str) -> Option<(&'static [&'static str], Option<&'static str>)> {
+    let read = Some("files.read");
+    let write = Some("files.write");
+    Some(match action {
+        "video.codecs" => (&["action", "video_codecs"], Some("screen.view")),
+        "input.release" | "privacy.get" => (&["action"], None),
+        "files.roots" => (&["action"], read),
+        "files.list" | "files.download" => (&["action", "path", "root_id"], read),
+        "files.upload" => (&["action", "path", "size", "root_id"], write),
+        "files.create" | "files.delete" => (&["action", "path", "kind", "root_id"], write),
+        "files.rename" => (&["action", "path", "name", "root_id"], write),
+        "files.write" => (&["action", "transfer_id", "offset", "data"], write),
+        "files.read" => (&["action", "transfer_id", "offset"], read),
+        "files.commit" => (&["action", "transfer_id"], write),
+        "files.cancel" => (&["action", "transfer_id"], read),
+        "privacy.set" => (&["action", "enabled"], None),
+        "chat.read" => (&["action", "after"], None),
+        "chat.send" => (&["action", "message_id", "text"], None),
+        _ => return None,
+    })
+}
+
+pub(crate) fn authorize_endpoint<'request>(
+    value: &'request serde_json::Value,
+    context: &AccessContext,
+) -> Result<&'request str, ApiError> {
+    let action = value["action"].as_str().unwrap_or_default();
+    let (keys, scope) = endpoint_rule(action)
+        .ok_or_else(|| ApiError::invalid_request("unknown endpoint action"))?;
+    let fields = value.as_object().ok_or_else(|| ApiError::invalid_request("invalid endpoint fields"))?;
+    let optional_root = keys.contains(&"root_id") && !fields.contains_key("root_id");
+    let valid_root = fields.get("root_id").is_none_or(|root| {
+        root.as_str().is_some_and(|id| {
+            matches!(id, "default" | "system")
+                || id.strip_prefix("drive-").is_some_and(|drive| matches!(drive.as_bytes(), [b'A'..=b'Z']))
+        })
+    });
+    if !valid_root || fields.len() + usize::from(optional_root) != keys.len()
+        || fields.keys().any(|key| !keys.contains(&key.as_str()))
+    {
+        return Err(ApiError::invalid_request("invalid endpoint fields"));
+    }
+    // Cancel only releases an existing transfer owned by this session.
+    if let Some(scope) = scope {
+        if action != "files.cancel" || !context.has_scope("files.write") {
+            context.require_scope(scope)?;
+        }
+    }
+    Ok(action)
+}
+
+fn lock_recover<Value>(mutex: &Mutex<Value>) -> std::sync::MutexGuard<'_, Value> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Match the native 18-frame window so brief writer scheduling gaps do not lose H.264 references.
 pub const FRAME_CHANNEL_CAPACITY: usize = 18;
 
@@ -82,7 +137,7 @@ impl Runtime {
 pub struct DeskSession {
     id: uuid::Uuid,
     owner: Owner,
-    product_id: String,
+    url_base: UrlBase,
     target_id: String,
     display: u32,
     read_only: bool,
@@ -104,7 +159,7 @@ pub struct DeskSession {
     /// 请求采集线程重发当前光标形状（新观众需要可绘制内容）。
     cursor_requests: std::sync::mpsc::SyncSender<()>,
     input: Mutex<Option<Box<dyn InputSink>>>,
-    stop: Arc<AtomicBool>,
+    stop: AtomicBool,
     closed: tokio::sync::watch::Sender<bool>,
     /// 采集线程是否已结束（用于关闭时等待资源回收）。
     worker_done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
@@ -156,18 +211,12 @@ impl UrlBase {
 
 impl SnapshotSource for DeskSession {
     fn snapshot(&self) -> Option<SessionInfo> {
-        let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        if runtime.state == SessionStateKind::Closed {
-            // 已关闭的会话仍可读取快照（幂等 GET），但 stream 不可用。
-        }
-        let base = UrlBase {
-            product_id: self.product_id.clone(),
-        };
-        Some(self.build_info(&runtime, &base))
+        // 已关闭的会话仍可读取快照（幂等 GET），但 stream 不可用。
+        Some(self.info())
     }
 
     fn state(&self) -> Option<(SessionStateKind, u64, bool, TargetAuthentication)> {
-        let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let runtime = lock_recover(&self.runtime);
         Some((
             runtime.state,
             runtime.revision,
@@ -178,6 +227,10 @@ impl SnapshotSource for DeskSession {
 }
 
 pub(crate) struct ExclusiveVideoStream(Arc<DeskSession>);
+#[cfg(feature = "desk-engine")]
+impl ExclusiveVideoStream {
+    pub(crate) fn session(&self) -> &DeskSession { &self.0 }
+}
 impl Drop for ExclusiveVideoStream {
     fn drop(&mut self) {
         self.0.exclusive_video.store(false,Ordering::Release);
@@ -190,23 +243,22 @@ impl DeskSession {
         self.frame_references.get(frame,pts)
     }
     fn reduce_video_codecs(&self, codecs: Vec<VideoCodec>) -> Result<serde_json::Value,ApiError> {
-        if !self.native_video { return Err(ApiError::new(501,codes::UNSUPPORTED_FEATURE,"video codec updates require native video")); }
+        if !self.native_video { return Err(ApiError::unsupported_feature("video codec updates require native video")); }
         #[cfg(feature = "desk-engine")]
-        let _media=self.media_lock.lock().unwrap_or_else(|e|e.into_inner());
+        let _media=lock_recover(&self.media_lock);
         self.require_active_endpoint()?;
-        let mut current=self.reduced_video_codecs.lock().unwrap_or_else(|e|e.into_inner());
+        let mut current=lock_recover(&self.reduced_video_codecs);
         require_codec_subset(current.as_deref(),&codecs)?;
         if current.as_ref()==Some(&codecs) { return Ok(serde_json::json!({"changed":false})); }
         #[cfg(feature = "desk-engine")]
         {
-            let mask=codecs.iter().fold(0,|mask,codec|mask | match codec {VideoCodec::H264=>1,VideoCodec::Hevc=>2,VideoCodec::Av1=>4,_=>0});
-            let decoding=crate::desk::engine::VideoDecoding::parse(mask,codecs[0] as u32)?;
+            let decoding = crate::desk::engine::VideoDecoding::from_codecs(&codecs)?;
             crate::desk::engine::EngineBackend.video_codecs_v2(self.engine_conn,decoding)?;
             *current=Some(codecs);
             Ok(serde_json::json!({"changed":true}))
         }
         #[cfg(not(feature = "desk-engine"))]
-        Err(ApiError::new(501,codes::UNSUPPORTED_FEATURE,"video codec updates require native video"))
+        Err(ApiError::unsupported_feature("video codec updates require native video"))
     }
 
     pub(crate) fn supports_legacy_media(&self) -> bool {
@@ -216,58 +268,6 @@ impl DeskSession {
     fn allows_video_codec(&self, codec: VideoCodec) -> bool {
         self.video_codecs.as_ref().map_or(codec == VideoCodec::H264,|codecs| codecs.contains(&codec))
     }
-    fn build_info(&self, runtime: &Runtime, base: &UrlBase) -> SessionInfo {
-        let stream_available = runtime.stream_available
-            && matches!(
-                runtime.state,
-                SessionStateKind::TransportReady
-                    | SessionStateKind::Active
-                    | SessionStateKind::Authenticating
-                    | SessionStateKind::WaitingChallenge
-            );
-        SessionInfo {
-            business_session_id: self.id,
-            capability: "desk",
-            target_id: self.target_id.clone(),
-            state: runtime.state,
-            state_revision: runtime.revision.to_string(),
-            stream_available,
-            target_authentication: runtime.target_authentication,
-            stream_profile: crate::proto::PROFILE,
-            features: self.features(),
-            event_url: base.session_url(self.id, "events/"),
-            stream_url: if stream_available {
-                Some(base.session_url(self.id, "stream/"))
-            } else {
-                None
-            },
-            access_mode: "local",
-            access_expires_at: *self
-                .access_expires_at
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        }
-    }
-
-    /// 会话实际可用的 feature：平台能力与只读限制取交集。
-    fn features(&self) -> Vec<String> {
-        self.capabilities
-            .features()
-            .into_iter()
-            .filter(|feature| {
-                if self.read_only {
-                    // 只读会话不提供输入与剪贴板写入。
-                    feature != "desk.input.pointer"
-                        && feature != "desk.input.keyboard"
-                        && feature != "desk.clipboard.write"
-                        && feature != "desk.privacy.screen"
-                } else {
-                    true
-                }
-            })
-            .collect()
-    }
-
     /// 会话能力（后端能力与只读限制取交集后的结果）。
     pub fn capabilities(&self) -> crate::desk::DeskCapabilities {
         let mut capabilities = self.capabilities.clone();
@@ -297,63 +297,82 @@ impl DeskSession {
 
     /// 读取目标剪贴板；内容未变化返回 `Ok(None)`。
     pub fn clipboard_read(&self) -> Result<Option<crate::desk::ClipboardContent>, ApiError> {
-        self.require_active_endpoint()?;
-        let mut guard = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-        self.require_active_endpoint()?;
-        let reader = guard.as_mut().ok_or_else(|| {
-            ApiError::new(
-                501,
-                codes::UNSUPPORTED_FEATURE,
-                "clipboard is not available",
-            )
-        })?;
-        let content = reader.read()?;
-        if let Some(content) = &content {
-            let mut last = self
-                .last_clipboard
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if last.as_ref() == Some(content) {
-                return Ok(None);
+        self.with_clipboard(false, |reader| {
+            let content = reader.read()?;
+            if let Some(content) = &content {
+                let mut last = lock_recover(&self.last_clipboard);
+                if last.as_ref() == Some(content) {
+                    return Ok(None);
+                }
+                *last = Some(content.clone());
             }
-            *last = Some(content.clone());
-        }
-        Ok(content)
+            Ok(content)
+        })
     }
 
     /// 写入目标剪贴板；只读会话明确拒绝。
     pub fn clipboard_write(&self, content: &crate::desk::ClipboardContent) -> Result<(), ApiError> {
+        self.with_clipboard(true, |writer| writer.write(content))
+    }
+
+    fn with_clipboard<Output>(
+        &self,
+        write: bool,
+        operation: impl FnOnce(&mut dyn crate::desk::Clipboard) -> Result<Output, ApiError>,
+    ) -> Result<Output, ApiError> {
         self.require_active_endpoint()?;
-        if self.read_only {
-            return Err(ApiError::new(403, codes::FORBIDDEN, "session is read-only"));
+        if write && self.read_only {
+            return Err(ApiError::forbidden("session is read-only"));
         }
-        let mut guard = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        let mut clipboard = lock_recover(&self.clipboard);
         self.require_active_endpoint()?;
-        let writer = guard.as_mut().ok_or_else(|| {
-            ApiError::new(
-                501,
-                codes::UNSUPPORTED_FEATURE,
-                "clipboard is not available",
-            )
+        let clipboard = clipboard.as_deref_mut().ok_or_else(|| {
+            ApiError::unsupported_feature("clipboard is not available")
         })?;
-        writer.write(content)?;
-        Ok(())
+        operation(clipboard)
+    }
+
+    fn lock_active<'lock>(&self, lock: &'lock Mutex<()>) -> Result<std::sync::MutexGuard<'lock, ()>, ApiError> {
+        self.require_active_endpoint()?;
+        let guard = lock_recover(lock);
+        self.require_active_endpoint()?;
+        Ok(guard)
+    }
+
+    fn capture_active(&self, attach_deadline: &mut Option<std::time::Instant>) -> bool {
+        self.expire_unattached_stream(attach_deadline);
+        if self.stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        if SystemTime::now() >= *lock_recover(&self.access_expires_at) {
+            tracing::info!(session = %self.id, "访问到期，结束 desk 会话");
+            self.close("access_expired");
+            return false;
+        }
+        true
+    }
+
+    fn poll_cursor(&self, source: &mut dyn crate::desk::CursorSource, replay: bool) {
+        if replay {
+            source.resend_shape();
+        }
+        match source.poll() {
+            Ok(Some(frame)) => {
+                for message in cursor_messages(&frame) {
+                    let _ = self.cursors.send(Arc::new(message));
+                }
+            }
+            Ok(None) => {}
+            Err(err) => tracing::debug!(session = %self.id, %err, replay, "读取光标失败"),
+        }
     }
 
     /// 扩展操作只允许访问存续且未到期的会话。
     fn require_active_endpoint(&self) -> Result<(), ApiError> {
         if self.stop.load(Ordering::SeqCst)
-            || SystemTime::now()
-                >= *self
-                    .access_expires_at
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+            || SystemTime::now() >= *lock_recover(&self.access_expires_at)
         {
-            return Err(ApiError::new(
-                409,
-                codes::STATE_CONFLICT,
-                "session is closed or expired",
-            ));
+            return Err(ApiError::state_conflict("session is closed or expired"));
         }
         Ok(())
     }
@@ -361,30 +380,20 @@ impl DeskSession {
     /// 订阅 Opus 数据并返回格式快照。
     pub fn subscribe_audio(&self) -> AudioSubscription {
         let rx = self.audio.subscribe();
-        let format = self
-            .audio_format
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let format = lock_recover(&self.audio_format).clone();
         (rx, format)
     }
 
     /// 会话拥有扩展操作；关闭与写入串行，不能在收尾后重新打开隐私屏。
     pub fn endpoint(&self, value: &serde_json::Value) -> Result<serde_json::Value, ApiError> {
-        self.require_active_endpoint()?;
-        let _guard = self.endpoint_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.require_active_endpoint()?;
+        let _guard = self.lock_active(&self.endpoint_lock)?;
         let action = value["action"].as_str().unwrap_or("");
         if action == "video.codecs" {
             let codecs=parse_codec_reduction(value)?;
             return self.reduce_video_codecs(codecs);
         }
         if action == "input.release" {
-            if let Some(sink) = self
-                .input
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_mut()
+            if let Some(sink) = lock_recover(&self.input).as_mut()
             {
                 sink.release_all();
             }
@@ -395,108 +404,76 @@ impl DeskSession {
         }
         #[cfg(feature = "desk-engine")]
         {
-            if self.read_only
-                && matches!(
-                    action,
-                    "files.upload"
-                        | "files.write"
-                        | "files.commit"
-                        | "files.create"
-                        | "files.delete"
-                        | "files.rename"
-                        | "privacy.set"
-                )
+            if self.read_only && (action == "privacy.set"
+                || matches!(endpoint_rule(action), Some((_, Some("files.write")))))
             {
-                return Err(ApiError::new(403, codes::FORBIDDEN, "session is read-only"));
+                return Err(ApiError::forbidden("session is read-only"));
             }
             crate::desk::engine::EngineBackend.endpoint(self.engine_conn, value)
         }
         #[cfg(not(feature = "desk-engine"))]
         {
             let _ = value;
-            Err(ApiError::new(
-                501,
-                codes::UNSUPPORTED_FEATURE,
-                "endpoint extensions require desk-engine",
-            ))
+            Err(ApiError::unsupported_feature("endpoint extensions require desk-engine"))
         }
     }
 
     #[cfg(feature = "desk-engine")]
     pub(crate) fn write_file_block(&self, id: i32, offset: u64, bytes: &[u8]) -> Result<(), ApiError> {
-        self.require_active_endpoint()?;
-        let _guard = self.endpoint_lock.lock().unwrap_or_else(|error| error.into_inner());
-        self.require_active_endpoint()?;
+        let _guard = self.lock_active(&self.endpoint_lock)?;
         if self.read_only {
-            return Err(ApiError::new(403, codes::FORBIDDEN, "session is read-only"));
+            return Err(ApiError::forbidden("session is read-only"));
         }
         crate::desk::engine::rpc::write_file_block(self.engine_conn, id, offset, bytes)
     }
 
     #[cfg(feature = "desk-engine")]
     pub(crate) fn read_file_block(&self, id: i32, offset: u64) -> Result<(Vec<u8>, bool), ApiError> {
-        self.require_active_endpoint()?;
-        let _guard = self.endpoint_lock.lock().unwrap_or_else(|error| error.into_inner());
-        self.require_active_endpoint()?;
+        let _guard = self.lock_active(&self.endpoint_lock)?;
         crate::desk::engine::rpc::read_file_block(self.engine_conn, id, offset)
     }
 
     /// 流控绑定本会话，和关闭串行；只读观众也必须能够确认视频。
     pub fn ack_video(&self, pts: i64) -> Result<(), ApiError> {
-        self.require_active_endpoint()?;
         #[cfg(feature = "desk-engine")]
         {
-            let _guard = self.media_lock.lock().unwrap_or_else(|e| e.into_inner());
-            self.require_active_endpoint()?;
-            crate::desk::engine::EngineBackend.ack_video(self.engine_conn, pts)?;
+            let _guard = self.lock_active(&self.media_lock)?;
+            crate::desk::engine::EngineBackend.ack_video(self.engine_conn, pts)
         }
         #[cfg(not(feature = "desk-engine"))]
-        let _ = pts;
-        Ok(())
-    }
-
-    /// Internal v2 decoded ACK, requiring actual SDK acceptance.
-    #[cfg(feature = "desk-engine")]
-    pub(crate) fn ack_video_strict(&self, pts: i64) -> Result<(), ApiError> {
-        self.require_active_endpoint()?;
-        let _guard = self.media_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.require_active_endpoint()?;
-        crate::desk::engine::EngineBackend.ack_video_strict(self.engine_conn, pts)
+        {
+            let _ = pts;
+            self.require_active_endpoint()
+        }
     }
 
     #[cfg(feature = "desk-engine")]
     pub(crate) fn ack_video_v2(&self, pts: i64) -> Result<bool, ApiError> {
-        self.require_active_endpoint()?;
-        let _guard=self.media_lock.lock().unwrap_or_else(|e|e.into_inner());
-        self.require_active_endpoint()?;
+        let _guard = self.lock_active(&self.media_lock)?;
         crate::desk::engine::EngineBackend.ack_video_v2(self.engine_conn,pts)
     }
 
     /// Internal v2 discard after stream ledger validation; no client PTS API.
     #[cfg(feature = "desk-engine")]
     pub(crate) fn discard_video(&self, pts: &[i64]) -> Result<(), ApiError> {
-        self.require_active_endpoint()?;
-        let _guard = self.media_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.require_active_endpoint()?;
+        let _guard = self.lock_active(&self.media_lock)?;
         crate::desk::engine::EngineBackend.discard_video(self.engine_conn, pts)
     }
 
     /// Snapshot only: discard/ACK operations still revalidate SDK ownership atomically.
     #[cfg(feature = "desk-engine")]
     pub(crate) fn video_is_fetched(&self, pts: i64) -> Result<bool, ApiError> {
-        self.require_active_endpoint()?;
-        let _guard = self.media_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.require_active_endpoint()?;
+        let _guard = self.lock_active(&self.media_lock)?;
         crate::desk::engine::EngineBackend.video_is_fetched(self.engine_conn, pts)
     }
 
     /// 参考帧链中断时请求完整 IDR，而不是继续播放损坏的 delta。
     pub fn refresh_video(&self) -> Result<(), ApiError> {
+        #[cfg(not(feature = "desk-engine"))]
         self.require_active_endpoint()?;
         #[cfg(feature = "desk-engine")]
         {
-            let _guard = self.media_lock.lock().unwrap_or_else(|e| e.into_inner());
-            self.require_active_endpoint()?;
+            let _guard = self.lock_active(&self.media_lock)?;
             crate::desk::engine::EngineBackend.refresh_video(self.engine_conn)?;
         }
         #[cfg(not(feature = "desk-engine"))]
@@ -516,11 +493,30 @@ impl DeskSession {
 
     /// 当前快照（对外入口）。
     pub fn info(&self) -> SessionInfo {
-        let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        let base = UrlBase {
-            product_id: self.product_id.clone(),
-        };
-        self.build_info(&runtime, &base)
+        let runtime = lock_recover(&self.runtime);
+        let stream_available = runtime.stream_available
+            && matches!(
+                runtime.state,
+                SessionStateKind::TransportReady
+                    | SessionStateKind::Active
+                    | SessionStateKind::Authenticating
+                    | SessionStateKind::WaitingChallenge
+            );
+        SessionInfo {
+            business_session_id: self.id,
+            capability: "desk",
+            target_id: self.target_id.clone(),
+            state: runtime.state,
+            state_revision: runtime.revision.to_string(),
+            stream_available,
+            target_authentication: runtime.target_authentication,
+            stream_profile: crate::proto::PROFILE,
+            features: self.capabilities().features(),
+            event_url: self.url_base.session_url(self.id, "events/"),
+            stream_url: stream_available.then(|| self.url_base.session_url(self.id, "stream/")),
+            access_mode: "local",
+            access_expires_at: *lock_recover(&self.access_expires_at),
+        }
     }
 
     /// 订阅事件：先发首包快照，之后接收状态事件。
@@ -563,7 +559,7 @@ impl DeskSession {
                     if !reopen || error.message != EXCLUSIVE_STREAM_BUSY { return Err(error); }
                     tokio::select! {
                         biased;
-                        _ = self.closed() => return Err(ApiError::new(409, codes::STATE_CONFLICT, "stream is not available")),
+                        _ = self.closed() => return Err(ApiError::state_conflict("stream is not available")),
                         _ = &mut deadline => return Err(error),
                         _ = &mut changed => {}
                     }
@@ -575,19 +571,15 @@ impl DeskSession {
     pub(crate) fn notify_stream_retired(&self) { self.stream_changes.notify_waiters(); }
 
     fn subscribe_frames_mode(&self, exclusive: bool) -> Result<broadcast::Receiver<Arc<Vec<u8>>>, ApiError> {
-        let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let mut runtime = lock_recover(&self.runtime);
         if self.exclusive_video.load(Ordering::Acquire) || (exclusive && self.frames.receiver_count() != 0) {
-            return Err(ApiError::new(409,codes::STATE_CONFLICT,EXCLUSIVE_STREAM_BUSY));
+            return Err(ApiError::state_conflict(EXCLUSIVE_STREAM_BUSY));
         }
         if !runtime.stream_available {
-            return Err(ApiError::new(
-                409,
-                codes::STATE_CONFLICT,
-                "stream is not available",
-            ));
+            return Err(ApiError::state_conflict("stream is not available"));
         }
         runtime.stream_generation = runtime.stream_generation.checked_add(1)
-            .ok_or_else(|| ApiError::new(409, codes::STATE_CONFLICT, "stream generation exhausted"))?;
+            .ok_or_else(|| ApiError::state_conflict("stream generation exhausted"))?;
         let receiver = self.frames.subscribe();
         if exclusive { self.exclusive_video.store(true,Ordering::Release); }
         // 与最后订阅者退出后的关闭判断共用runtime锁，避免检查后新订阅被误关。
@@ -600,18 +592,18 @@ impl DeskSession {
 
     /// 最后一条画面流退出后释放采集/输入；events连接不延长业务生命周期。
     pub fn close_if_no_streams(&self) {
-        self.close_when("stream_disconnected", true);
+        self.close_when("stream_disconnected", true, None);
     }
 
     /// Only a currently idle subscription generation may start a cleanup grace period.
     pub(crate) fn idle_stream_generation(&self) -> Option<u64> {
-        let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let runtime = lock_recover(&self.runtime);
         (self.frames.receiver_count() == 0 && !runtime.state.is_terminal())
             .then_some(runtime.stream_generation)
     }
 
     pub(crate) fn close_idle_stream_generation(&self, generation: u64) {
-        self.close_when_generation("stream_disconnected", true, Some(generation));
+        self.close_when("stream_disconnected", true, Some(generation));
     }
 
     /// Wait for a terminal session, including one closed before subscription.
@@ -623,74 +615,44 @@ impl DeskSession {
     fn expire_unattached_stream(&self, deadline: &mut Option<std::time::Instant>) {
         if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             *deadline = None;
-            self.close_when("stream_attach_timeout", true);
+            self.close_when("stream_attach_timeout", true, None);
         }
     }
 
     /// 注入鼠标输入；只读会话明确拒绝。
     pub fn mouse(&self, input: crate::desk::input::MouseInput) -> Result<(), ApiError> {
-        if self.read_only {
-            return Err(ApiError::new(403, codes::FORBIDDEN, "session is read-only"));
-        }
-        let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        if runtime.state != SessionStateKind::Active
-            && runtime.state != SessionStateKind::TransportReady
-        {
-            return Err(ApiError::new(
-                409,
-                codes::STATE_CONFLICT,
-                "session is not active",
-            ));
-        }
-        drop(runtime);
-        let mut guard = self.input.lock().unwrap_or_else(|e| e.into_inner());
-        self.require_active_endpoint()?;
-        match guard.as_mut() {
-            Some(sink) => sink.mouse(input),
-            None => Err(ApiError::new(
-                409,
-                codes::STATE_CONFLICT,
-                "input not available",
-            )),
-        }
+        self.with_input(|sink| sink.mouse(input))
     }
 
     /// 注入键盘输入。
     pub fn key(&self, input: crate::desk::input::KeyInput) -> Result<(), ApiError> {
+        self.with_input(|sink| sink.key(input))
+    }
+
+    fn with_input(&self, send: impl FnOnce(&mut dyn InputSink) -> Result<(), ApiError>) -> Result<(), ApiError> {
         if self.read_only {
-            return Err(ApiError::new(403, codes::FORBIDDEN, "session is read-only"));
+            return Err(ApiError::forbidden("session is read-only"));
         }
-        let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let runtime = lock_recover(&self.runtime);
         if runtime.state != SessionStateKind::Active
             && runtime.state != SessionStateKind::TransportReady
         {
-            return Err(ApiError::new(
-                409,
-                codes::STATE_CONFLICT,
-                "session is not active",
-            ));
+            return Err(ApiError::state_conflict("session is not active"));
         }
         drop(runtime);
-        let mut guard = self.input.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&self.input);
         self.require_active_endpoint()?;
         match guard.as_mut() {
-            Some(sink) => sink.key(input),
-            None => Err(ApiError::new(
-                409,
-                codes::STATE_CONFLICT,
-                "input not available",
-            )),
+            Some(sink) => send(sink.as_mut()),
+            None => Err(ApiError::state_conflict("input not available")),
         }
     }
 
     /// 空闲续期后同步访问截止时间。
     pub fn update_access_expiry(&self, expires_at: SystemTime, lease_version: u64) {
-        *self
-            .access_expires_at
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = expires_at;
+        *lock_recover(&self.access_expires_at) = expires_at;
         let revision = {
-            let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let mut runtime = lock_recover(&self.runtime);
             runtime.revision += 1;
             runtime.revision
         };
@@ -709,46 +671,30 @@ impl DeskSession {
 
     /// 关闭会话：幂等；停止采集、释放输入、广播关闭事件。
     pub fn close(&self, reason: &str) {
-        self.close_when(reason, false);
+        self.close_when(reason, false, None);
     }
 
-    fn close_when(&self, reason: &str, only_without_streams: bool) {
-        self.close_when_generation(reason, only_without_streams, None);
-    }
-
-    fn close_when_generation(&self, reason: &str, only_without_streams: bool, generation: Option<u64>) {
-        let (changed, revision) = {
-            let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            if generation.is_some_and(|value| value != runtime.stream_generation) {
+    fn close_when(&self, reason: &str, only_without_streams: bool, generation: Option<u64>) {
+        let revision = {
+            let mut runtime = lock_recover(&self.runtime);
+            if generation.is_some_and(|value| value != runtime.stream_generation)
+                || (only_without_streams && self.frames.receiver_count() != 0)
+                || runtime.state.is_terminal()
+            {
                 return;
             }
-            if only_without_streams && self.frames.receiver_count() != 0 {
-                return;
-            }
-            if runtime.state.is_terminal() {
-                (false, runtime.revision)
-            } else {
-                let revision = runtime.transition(SessionStateKind::Closed, false);
-                runtime.closed_reason = Some(reason.to_string());
-                self.stop.store(true, Ordering::SeqCst);
-                self.closed.send_replace(true);
-                (true, revision)
-            }
+            let revision = runtime.transition(SessionStateKind::Closed, false);
+            runtime.closed_reason = Some(reason.to_string());
+            self.stop.store(true, Ordering::SeqCst);
+            self.closed.send_replace(true);
+            revision
         };
-        if !changed {
-            return;
-        }
         #[cfg(feature = "desk-engine")]
         {
-            let _guard = self.endpoint_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock_recover(&self.endpoint_lock);
             let engine = crate::desk::engine::EngineBackend;
-            if engine
-                .endpoint(
-                    self.engine_conn,
-                    &serde_json::json!({"action":"privacy.get"}),
-                )
-                .map(|v| v["enabled"] == true)
-                .unwrap_or(false)
+            if engine.endpoint(self.engine_conn, &serde_json::json!({"action":"privacy.get"}))
+                .is_ok_and(|value| value["enabled"] == true)
             {
                 if let Err(err) = engine.endpoint(
                     self.engine_conn,
@@ -758,8 +704,12 @@ impl DeskSession {
                 }
             }
         }
+        self.finish_close(revision, reason);
+    }
+
+    fn finish_close(&self, revision: u64, reason: &str) {
         // 释放输入：先抬起所有按下的键/按钮，避免目标机卡住。
-        if let Some(mut sink) = self.input.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(mut sink) = lock_recover(&self.input).take() {
             sink.release_all();
         }
         self.events.publish(EventEnvelope::new(
@@ -775,20 +725,21 @@ impl DeskSession {
 
     /// 等待采集线程退出（关闭时调用，确保资源回收）。
     pub fn join_worker(&self, timeout: Duration) {
-        let receiver = self
-            .worker_done
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        let receiver = lock_recover(&self.worker_done).take();
         if let Some(receiver) = receiver {
             let _ = receiver.recv_timeout(timeout);
         }
     }
 
+    fn publish_stream_ready(&self) {
+        self.publish_state(SessionStateKind::TransportReady, true);
+        self.publish_state(SessionStateKind::Active, true);
+    }
+
     /// 标记流可用并广播状态变化。
     fn publish_state(&self, state: SessionStateKind, stream_available: bool) {
         let (revision, target_authentication) = {
-            let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let mut runtime = lock_recover(&self.runtime);
             if runtime.state.is_terminal() {
                 return;
             }
@@ -814,7 +765,7 @@ impl DeskSession {
 
     fn fail(&self, reason: &str) {
         let revision = {
-            let mut runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let mut runtime = lock_recover(&self.runtime);
             if runtime.state.is_terminal() {
                 return;
             }
@@ -823,22 +774,12 @@ impl DeskSession {
             runtime.target_authentication = TargetAuthentication::Failed;
             runtime.transition(SessionStateKind::Failed, false)
         };
-        if let Some(mut sink) = self.input.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            sink.release_all();
-        }
-        self.events.publish(EventEnvelope::new(
-            self.id,
-            revision,
-            EventKind::Closed {
-                payload: ClosedPayload {
-                    reason: reason.to_string(),
-                },
-            },
-        ));
+        self.finish_close(revision, reason);
     }
 
-    fn owner(&self) -> &Owner {
-        &self.owner
+    fn owned_by(&self, context: &AccessContext) -> bool {
+        self.owner.access_session_id == context.session_id
+            && self.owner.principal_id == context.principal.principal_id
     }
 }
 
@@ -896,7 +837,7 @@ impl DeskSessionManager {
         &self,
         context: &AccessContext,
     ) -> Result<Arc<super::chat::ChatRoom>, ApiError> {
-        let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        let mut chats = lock_recover(&self.chats);
         chats.retain(|_, room| !room.is_closed());
         if let Some(room) = chats.get(&context.principal.principal_id) {
             room.join(context.session_id, context.expires_at);
@@ -917,7 +858,7 @@ impl DeskSessionManager {
 
     /// 本机管理页读取各主体的有界聊天快照。
     pub fn chat_rooms(&self) -> serde_json::Value {
-        let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        let mut chats = lock_recover(&self.chats);
         chats.retain(|_, room| !room.is_closed());
         serde_json::json!({"rooms": chats.iter().filter_map(|(id, room)| room.read(0).ok().map(|history| serde_json::json!({"conversation_id": id, "history": history}))).collect::<Vec<_>>()})
     }
@@ -929,10 +870,10 @@ impl DeskSessionManager {
         message_id: uuid::Uuid,
         text: &str,
     ) -> Result<serde_json::Value, ApiError> {
-        let chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        let chats = lock_recover(&self.chats);
         let room = chats
             .get(conversation)
-            .ok_or_else(|| ApiError::new(404, codes::NOT_FOUND, "chat conversation not found"))?;
+            .ok_or_else(|| ApiError::not_found("chat conversation not found"))?;
         Ok(serde_json::json!({"message": room.append(message_id, "host", text)?}))
     }
 
@@ -948,8 +889,15 @@ impl DeskSessionManager {
 
     /// 当前会话数。
     pub fn session_count(&self) -> usize {
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        sessions.len()
+        lock_recover(&self.sessions).len()
+    }
+
+    fn check_capacity(&self, count: usize) -> Result<(), ApiError> {
+        if count >= self.max_sessions {
+            return Err(ApiError::capacity_exceeded("too many desk sessions")
+                .retryable(true));
+        }
+        Ok(())
     }
 
     /// 创建 desk 会话并启动采集线程。
@@ -962,11 +910,7 @@ impl DeskSessionManager {
         options: &CreateOptions,
     ) -> Result<Arc<DeskSession>, ApiError> {
         if target_id != "local" {
-            return Err(ApiError::new(
-                404,
-                codes::NOT_FOUND,
-                "desk target must be \"local\"",
-            ));
+            return Err(ApiError::not_found("desk target must be \"local\""));
         }
         #[cfg(feature = "desk-engine")]
         let native_video = self.backend.as_any_engine().is_some();
@@ -979,24 +923,19 @@ impl DeskSessionManager {
             None => 0u32,
             Some(value) => value
                 .parse::<u32>()
-                .map_err(|_| ApiError::new(400, codes::INVALID_REQUEST, "invalid display_id"))?,
+                .map_err(|_| ApiError::invalid_request("invalid display_id"))?,
         };
         if !self.backend.accepts_display(display)? {
-            return Err(ApiError::new(404, codes::NOT_FOUND, "display not found"));
+            return Err(ApiError::not_found("display not found"));
         }
         {
-            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let mut sessions = lock_recover(&self.sessions);
             // 清理已关闭会话，保证上限只统计活跃会话。
             sessions.retain(|_, session| {
-                let runtime = session.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                let runtime = lock_recover(&session.runtime);
                 !runtime.state.is_terminal()
             });
-            if sessions.len() >= self.max_sessions {
-                return Err(
-                    ApiError::new(429, codes::CAPACITY_EXCEEDED, "too many desk sessions")
-                        .retryable(true),
-                );
-            }
+            self.check_capacity(sessions.len())?;
         }
 
         // 输入注入器与采集器不同：前者只在 HTTP 请求线程上被调用（受 Mutex 保护），
@@ -1016,8 +955,6 @@ impl DeskSessionManager {
         let capabilities = self.backend.capabilities();
         let clipboard = self.backend.clipboard();
         let (audio_tx, _) = broadcast::channel(32);
-        #[cfg(feature = "desk-engine")]
-        let engine_conn = next_engine_conn();
 
         let session = Arc::new(DeskSession {
             id,
@@ -1025,7 +962,7 @@ impl DeskSessionManager {
                 access_session_id: context.session_id,
                 principal_id: context.principal.principal_id.clone(),
             },
-            product_id: self.product_id.clone(),
+            url_base: UrlBase { product_id: self.product_id.clone() },
             target_id: target_id.to_string(),
             display,
             read_only: options.read_only || input.is_none(),
@@ -1043,7 +980,7 @@ impl DeskSessionManager {
             keyframe_requests: keyframe_tx,
             cursor_requests: cursor_request_tx,
             input: Mutex::new(input),
-            stop: Arc::new(AtomicBool::new(false)),
+            stop: AtomicBool::new(false),
             closed: tokio::sync::watch::channel(false).0,
             worker_done: Mutex::new(Some(done_rx)),
             created_at: self.clock.now(),
@@ -1054,7 +991,7 @@ impl DeskSessionManager {
             audio: audio_tx,
             audio_format: Mutex::new(None),
             #[cfg(feature = "desk-engine")]
-            engine_conn,
+            engine_conn: next_engine_conn(),
             endpoint_lock: Mutex::new(()),
             #[cfg(feature = "desk-engine")]
             media_lock: Mutex::new(()),
@@ -1063,28 +1000,13 @@ impl DeskSessionManager {
         // 先置为 connecting，再由采集线程在拿到第一帧后置为 transport_ready。
         session.publish_state(SessionStateKind::Connecting, false);
         {
-            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let mut sessions = lock_recover(&self.sessions);
             // 初始化期间其他请求可能已占满名额；在同一临界区检查并登记，
             // 只有成功登记的会话才能启动采集任务。
-            if sessions.len() >= self.max_sessions {
-                return Err(
-                    ApiError::new(429, codes::CAPACITY_EXCEEDED, "too many desk sessions")
-                        .retryable(true),
-                );
-            }
+            self.check_capacity(sessions.len())?;
             sessions.insert(id, session.clone());
         }
-        #[cfg(not(feature = "desk-engine"))]
-        let engine_conn = 0;
-        self.spawn_capture(
-            session.clone(),
-            display,
-            engine_conn,
-            keyframe_rx,
-            cursor_request_rx,
-            done_tx,
-        );
-
+        self.spawn_capture(session.clone(), keyframe_rx, cursor_request_rx, done_tx);
         Ok(session)
     }
 
@@ -1095,16 +1017,14 @@ impl DeskSessionManager {
     fn spawn_capture(
         &self,
         session: Arc<DeskSession>,
-        display_id: u32,
-        engine_conn: i32,
         keyframe_requests: std::sync::mpsc::Receiver<()>,
         cursor_requests: std::sync::mpsc::Receiver<()>,
         done: std::sync::mpsc::Sender<()>,
     ) {
         let backend = self.backend.clone();
         let encoder_settings = self.encoder_settings;
-        let stop = session.stop.clone();
         tokio::task::spawn_blocking(move || {
+            let display_id = session.display;
             let mut capturer = match backend.create_capturer(display_id) {
                 Ok(capturer) => capturer,
                 Err(err) => {
@@ -1117,18 +1037,11 @@ impl DeskSessionManager {
             capturer.configure_encoder(encoder_settings);
             // 引擎后端自带编码：不创建本产品的 H.264 编码器，改为拉取引擎码流。
             #[cfg(feature = "desk-engine")]
-            let engine = backend.as_any_engine();
-            #[cfg(feature = "desk-engine")]
-            if let Some(engine) = engine {
-                tracing::info!(
-                    "进入引擎采集路径 session={} display={} conn={}",
-                    session.id,
-                    display_id,
-                    engine_conn
-                );
+            if let Some(engine) = backend.as_any_engine() {
+                let engine_conn = session.engine_conn;
+                tracing::info!(session = %session.id, display = display_id, conn = engine_conn, "进入引擎采集路径");
                 let subscription = if let Some(codecs) = &session.video_codecs {
-                    let mask = codecs.iter().fold(0,|mask,codec|mask | match codec {VideoCodec::H264=>1,VideoCodec::Hevc=>2,VideoCodec::Av1=>4,_=>0});
-                    crate::desk::engine::VideoDecoding::parse(mask,codecs[0] as u32)
+                    crate::desk::engine::VideoDecoding::from_codecs(codecs)
                         .and_then(|decoding|engine.subscribe_v2(display_id,engine_conn,encoder_settings,decoding))
                 } else { engine.subscribe(display_id,engine_conn,encoder_settings) };
                 if let Err(err) = subscription {
@@ -1137,14 +1050,7 @@ impl DeskSessionManager {
                     let _ = done.send(());
                     return;
                 }
-                run_engine_loop(
-                    engine,
-                    &session,
-                    engine_conn,
-                    keyframe_requests,
-                    cursor_requests,
-                    stop,
-                );
+                run_engine_loop(engine, &session, keyframe_requests, cursor_requests);
                 let _ = done.send(());
                 return;
             }
@@ -1172,7 +1078,7 @@ impl DeskSessionManager {
             let mut attach_deadline = first_frame_deadline
                 .is_none()
                 .then(|| started + STREAM_ATTACH_TIMEOUT);
-            while !stop.load(Ordering::SeqCst) {
+            while !session.stop.load(Ordering::SeqCst) {
                 if first_frame
                     && first_frame_deadline
                         .is_some_and(|deadline| std::time::Instant::now() >= deadline)
@@ -1180,19 +1086,7 @@ impl DeskSessionManager {
                     session.fail("first_frame_timeout");
                     break;
                 }
-                session.expire_unattached_stream(&mut attach_deadline);
-                if stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                // 访问截止即结束关联业务（设计 §2）：过期后不得继续采集或注入。
-                if SystemTime::now()
-                    >= *session
-                        .access_expires_at
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                {
-                    tracing::info!(session = %session.id, "访问到期，结束 desk 会话");
-                    session.close("access_expired");
+                if !session.capture_active(&mut attach_deadline) {
                     break;
                 }
                 // 新观众加入：编码一次当前画面并标记为关键帧。
@@ -1208,64 +1102,35 @@ impl DeskSessionManager {
                 }
                 // 新观众加入：重发一次当前光标形状（形状不重复发送，订阅者会错过）。
                 while cursor_requests.try_recv().is_ok() {
-                    if let Some(source) = cursor.as_mut() {
-                        // 形状只在变化时产生，而广播不保留历史：先重置记忆再采样，
-                        // 保证新观众拿到可绘制内容。
-                        source.resend_shape();
-                        match source.poll() {
-                            Ok(Some(cursor_frame)) => {
-                                for message in cursor_messages(&cursor_frame) {
-                                    let _ = session.cursors.send(Arc::new(message));
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(err) => {
-                                tracing::debug!(session = %session.id, %err, "重发光标失败");
-                            }
-                        }
+                    if let Some(source) = cursor.as_deref_mut() {
+                        session.poll_cursor(source, true);
                     }
                 }
                 // 光标与画面独立变化：即使画面静止也要上报位置/形状变化。
-                if let Some(source) = cursor.as_mut() {
-                    match source.poll() {
-                        Ok(Some(cursor_frame)) => {
-                            for message in cursor_messages(&cursor_frame) {
-                                let _ = session.cursors.send(Arc::new(message));
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            tracing::debug!(session = %session.id, %err, "读取光标失败");
-                        }
-                    }
+                if let Some(source) = cursor.as_deref_mut() {
+                    session.poll_cursor(source, false);
                 }
-                if let Some(result) = capturer.next_encoded(CAPTURE_TIMEOUT) {
-                    match result {
-                        Ok(mut encoded) => {
-                            stamp_encoded(&mut encoded, media_epoch, &mut last_output_pts);
-                            let geometry = capturer.geometry();
-                            if let Some(message) = to_message(&encoded, geometry.width, geometry.height) {
-                                if first_frame {
-                                    if !encoded.key { continue; }
-                                    first_frame = false;
-                                    attach_deadline = Some(std::time::Instant::now() + STREAM_ATTACH_TIMEOUT);
-                                    session.publish_state(SessionStateKind::TransportReady, true);
-                                    session.publish_state(SessionStateKind::Active, true);
-                                }
-                                let _ = session.frames.send(Arc::new(message));
-                            }
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => (),
-                        Err(err) => {
-                            tracing::warn!(session = %session.id, %err, "native encoded capture failed");
-                            session.fail("capture_failed");
-                            break;
-                        }
+                let (mut encoded, native) = match capturer.next_encoded(CAPTURE_TIMEOUT) {
+                    Some(Ok(encoded)) => (encoded, true),
+                    Some(Err(err)) if err.kind() == std::io::ErrorKind::WouldBlock => continue,
+                    Some(Err(err)) => {
+                        tracing::warn!(session = %session.id, %err, "native encoded capture failed");
+                        session.fail("capture_failed");
+                        break;
                     }
-                    continue;
-                }
-                match capturer.next_frame(CAPTURE_TIMEOUT) {
-                    Ok(frame) => {
+                    None => {
+                        let frame = match capturer.next_frame(CAPTURE_TIMEOUT) {
+                            Ok(frame) => frame,
+                            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                                tracing::trace!(session = %session.id, "画面无变化");
+                                continue;
+                            }
+                            Err(err) => {
+                                tracing::warn!(session = %session.id, %err, "采集失败");
+                                session.fail("capture_failed");
+                                break;
+                            }
+                        };
                         let encoder = match software_encoder(&mut encoder, encoder_settings) {
                             Ok(encoder) => encoder,
                             Err(err) => {
@@ -1275,25 +1140,7 @@ impl DeskSessionManager {
                             }
                         };
                         match encoder.encode(frame.width, frame.height, &frame.data) {
-                            Ok(mut encoded) => {
-                                stamp_encoded(&mut encoded, media_epoch, &mut last_output_pts);
-                                if let Some(message) =
-                                    to_message(&encoded, frame.width, frame.height)
-                                {
-                                    if first_frame {
-                                        first_frame = false;
-                                        if first_frame_deadline.is_some() {
-                                            attach_deadline = Some(
-                                                std::time::Instant::now() + STREAM_ATTACH_TIMEOUT,
-                                            );
-                                        }
-                                        session.publish_state(SessionStateKind::TransportReady, true);
-                                        session.publish_state(SessionStateKind::Active, true);
-                                    }
-                                    // 无订阅者时 `send` 失败是正常的；丢弃而不是报错。
-                                    let _ = session.frames.send(Arc::new(message));
-                                }
-                            }
+                            Ok(encoded) => (encoded, false),
                             Err(err) => {
                                 tracing::warn!(session = %session.id, %err, "编码失败");
                                 session.fail("encode_failed");
@@ -1301,15 +1148,19 @@ impl DeskSessionManager {
                             }
                         }
                     }
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        tracing::trace!(session = %session.id, "画面无变化");
+                };
+                stamp_encoded(&mut encoded, media_epoch, &mut last_output_pts);
+                if first_frame && native && !encoded.key { continue; }
+                let Some(message) = to_message(encoded) else { continue; };
+                if first_frame {
+                    first_frame = false;
+                    if native || first_frame_deadline.is_some() {
+                        attach_deadline = Some(std::time::Instant::now() + STREAM_ATTACH_TIMEOUT);
                     }
-                    Err(err) => {
-                        tracing::warn!(session = %session.id, %err, "采集失败");
-                        session.fail("capture_failed");
-                        break;
-                    }
+                    session.publish_stream_ready();
                 }
+                // 无订阅者时 `send` 失败是正常的；丢弃而不是报错。
+                let _ = session.frames.send(Arc::new(message));
             }
             session.stop.store(true, Ordering::SeqCst);
             session.publish_state(SessionStateKind::Closed, false);
@@ -1324,16 +1175,11 @@ impl DeskSessionManager {
         context: &AccessContext,
         id: uuid::Uuid,
     ) -> Result<Arc<DeskSession>, ApiError> {
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let session = sessions
+        lock_recover(&self.sessions)
             .get(&id)
-            .ok_or_else(|| ApiError::new(404, codes::NOT_FOUND, "session not found"))?;
-        if session.owner().access_session_id != context.session_id
-            || session.owner().principal_id != context.principal.principal_id
-        {
-            return Err(ApiError::new(404, codes::NOT_FOUND, "session not found"));
-        }
-        Ok(session.clone())
+            .filter(|session| session.owned_by(context))
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("session not found"))
     }
 
     /// 关闭并移除会话；重复关闭幂等返回。
@@ -1343,34 +1189,33 @@ impl DeskSessionManager {
         id: uuid::Uuid,
         reason: &str,
     ) -> Result<(), ApiError> {
-        let session = self.find(context, id)?;
-        session.close(reason);
-        session.join_worker(Duration::from_secs(2));
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        sessions.remove(&id);
+        self.close_targets(&[self.find(context, id)?], reason);
         Ok(())
+    }
+
+    fn session_targets(&self, owner: Option<u64>) -> Vec<Arc<DeskSession>> {
+        lock_recover(&self.sessions)
+            .values()
+            .filter(|session| owner.is_none_or(|id| session.owner.access_session_id == id))
+            .cloned()
+            .collect()
+    }
+
+    fn close_targets(&self, targets: &[Arc<DeskSession>], reason: &str) {
+        for session in targets {
+            session.close(reason);
+            session.join_worker(Duration::from_secs(2));
+        }
+        let mut sessions = lock_recover(&self.sessions);
+        for session in targets {
+            sessions.remove(&session.id);
+        }
     }
 
     /// 访问会话退出时关闭它创建的全部 desk 会话。
     pub fn close_all_for(&self, access_session_id: u64, reason: &str) {
-        let targets: Vec<Arc<DeskSession>> = {
-            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            sessions
-                .values()
-                .filter(|s| s.owner().access_session_id == access_session_id)
-                .cloned()
-                .collect()
-        };
-        for session in &targets {
-            session.close(reason);
-            session.join_worker(Duration::from_secs(2));
-        }
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        for session in targets {
-            sessions.remove(&session.id);
-        }
-        drop(sessions);
-        let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        self.close_targets(&self.session_targets(Some(access_session_id)), reason);
+        let mut chats = lock_recover(&self.chats);
         for room in chats.values() {
             room.leave(access_session_id);
         }
@@ -1382,27 +1227,10 @@ impl DeskSessionManager {
     /// 采集线程是 `spawn_blocking` 任务，不随 manager 一起结束：
     /// 不显式关闭会让测试或重启进程留下仍在轮询桌面的线程。
     pub fn close_all(&self, reason: &str) {
-        for room in self
-            .chats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .drain()
-            .map(|(_, room)| room)
-        {
+        for (_, room) in lock_recover(&self.chats).drain() {
             room.close();
         }
-        let targets: Vec<Arc<DeskSession>> = {
-            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            sessions.values().cloned().collect()
-        };
-        for session in &targets {
-            session.close(reason);
-            session.join_worker(Duration::from_secs(2));
-        }
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        for session in targets {
-            sessions.remove(&session.id);
-        }
+        self.close_targets(&self.session_targets(None), reason);
     }
 
     /// 访问续期后同步所有该访问会话创建的业务截止时间。
@@ -1412,65 +1240,70 @@ impl DeskSessionManager {
         expires_at: SystemTime,
         lease_version: u64,
     ) {
-        for room in self
-            .chats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-        {
+        for room in lock_recover(&self.chats).values() {
             room.renew_member(access_session_id, expires_at);
         }
-        let sessions: Vec<Arc<DeskSession>> = {
-            let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            sessions
-                .values()
-                .filter(|s| s.owner().access_session_id == access_session_id)
-                .cloned()
-                .collect()
-        };
-        for session in sessions {
+        for session in self.session_targets(Some(access_session_id)) {
             session.update_access_expiry(expires_at, lease_version);
         }
     }
 
+    pub(crate) fn snapshots_for(&self, context: &AccessContext) -> Vec<SessionInfo> {
+        lock_recover(&self.sessions)
+            .values()
+            .filter(|session| session.owned_by(context))
+            .map(|session| session.info())
+            .collect()
+    }
+
     /// 所有活跃会话的快照，用于状态观测。
     pub fn snapshots(&self) -> Vec<SessionInfo> {
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let sessions = lock_recover(&self.sessions);
         sessions.values().map(|s| s.info()).collect()
     }
 }
 
 impl Drop for DeskSessionManager {
     fn drop(&mut self) {
-        for room in self
-            .chats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-        {
+        for room in lock_recover(&self.chats).values() {
             room.close();
         }
         // 只发停止信号，不 join：`Drop` 可能在异步运行时关闭期间执行，
         // 阻塞会放大关闭延迟。采集线程会在下一次轮询后自行退出。
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let sessions = lock_recover(&self.sessions);
         for session in sessions.values() {
             session.stop.store(true, Ordering::SeqCst);
         }
     }
 }
 
+fn parse_video_codecs(value: &serde_json::Value) -> Result<Vec<VideoCodec>, ApiError> {
+    let values = value.as_array().filter(|values| !values.is_empty() && values.len() <= 3)
+        .ok_or_else(||ApiError::invalid_request("video_codecs must contain 1 to 3 formats"))?;
+    let mut codecs = Vec::new();
+    for value in values {
+        let codec = match value.as_str() {
+            Some("h264")=>VideoCodec::H264,Some("hevc")=>VideoCodec::Hevc,Some("av1")=>VideoCodec::Av1,
+            _=>return Err(ApiError::new(400,codes::UNSUPPORTED_FEATURE,"unsupported video codec")),
+        };
+        if codecs.contains(&codec) { return Err(ApiError::invalid_request("duplicate video codec")); }
+        codecs.push(codec);
+    }
+    Ok(codecs)
+}
+
 /// 创建会话时允许的 options 子集。
 fn parse_codec_reduction(value: &serde_json::Value) -> Result<Vec<VideoCodec>,ApiError> {
     if !value.as_object().is_some_and(|object|object.len()==2 && object.contains_key("video_codecs") && object.get("action").and_then(serde_json::Value::as_str)==Some("video.codecs")) {
-        return Err(ApiError::new(400,codes::INVALID_REQUEST,"invalid video codec update fields"));
+        return Err(ApiError::invalid_request("invalid video codec update fields"));
     }
-    Ok(CreateOptions::from_json(&serde_json::json!({"video_codecs":value["video_codecs"]}))?.video_codecs.unwrap())
+    parse_video_codecs(&value["video_codecs"])
 }
 
 fn require_codec_subset(current: Option<&[VideoCodec]>, next: &[VideoCodec]) -> Result<(),ApiError> {
-    let Some(current)=current else { return Err(ApiError::new(501,codes::UNSUPPORTED_FEATURE,"legacy decoder capabilities are fixed")); };
+    let Some(current)=current else { return Err(ApiError::unsupported_feature("legacy decoder capabilities are fixed")); };
     if next.is_empty() || next.iter().any(|codec| !current.contains(codec)) || (next != current && next.len() >= current.len()) {
-        return Err(ApiError::new(400,codes::INVALID_REQUEST,"video capabilities can only be reduced"));
+        return Err(ApiError::invalid_request("video capabilities can only be reduced"));
     }
     Ok(())
 }
@@ -1490,44 +1323,19 @@ impl CreateOptions {
     /// 这里只取本能力实际支持的字段。
     pub fn from_json(options: &serde_json::Value) -> Result<Self, ApiError> {
         let object = options.as_object().ok_or_else(|| {
-            ApiError::new(400, codes::INVALID_REQUEST, "options must be an object")
+            ApiError::invalid_request("options must be an object")
         })?;
-        let display_id = match object.get("display_id") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(serde_json::Value::String(value)) => Some(value.clone()),
-            Some(_) => {
-                return Err(ApiError::new(
-                    400,
-                    codes::INVALID_REQUEST,
-                    "display_id must be a string",
-                ))
-            }
+        let display_id = match &options["display_id"] {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(value) => Some(value.clone()),
+            _ => return Err(ApiError::invalid_request("display_id must be a string")),
         };
-        let read_only = match object.get("read_only") {
-            None | Some(serde_json::Value::Null) => false,
-            Some(serde_json::Value::Bool(value)) => *value,
-            Some(_) => {
-                return Err(ApiError::new(
-                    400,
-                    codes::INVALID_REQUEST,
-                    "read_only must be a boolean",
-                ))
-            }
+        let read_only = match &options["read_only"] {
+            serde_json::Value::Null => false,
+            serde_json::Value::Bool(value) => *value,
+            _ => return Err(ApiError::invalid_request("read_only must be a boolean")),
         };
-        let video_codecs = object.get("video_codecs").map(|value| {
-            let values = value.as_array().filter(|values| !values.is_empty() && values.len() <= 3)
-                .ok_or_else(||ApiError::new(400,codes::INVALID_REQUEST,"video_codecs must contain 1 to 3 formats"))?;
-            let mut codecs = Vec::new();
-            for value in values {
-                let codec = match value.as_str() {
-                    Some("h264")=>VideoCodec::H264,Some("hevc")=>VideoCodec::Hevc,Some("av1")=>VideoCodec::Av1,
-                    _=>return Err(ApiError::new(400,codes::UNSUPPORTED_FEATURE,"unsupported video codec")),
-                };
-                if codecs.contains(&codec) { return Err(ApiError::new(400,codes::INVALID_REQUEST,"duplicate video codec")); }
-                codecs.push(codec);
-            }
-            Ok(codecs)
-        }).transpose()?;
+        let video_codecs = object.get("video_codecs").map(parse_video_codecs).transpose()?;
         Ok(Self {
             display_id,
             read_only,
@@ -1563,30 +1371,18 @@ const ENGINE_POLL_TIMEOUT: Duration = Duration::from_millis(200);
 fn run_engine_loop(
     engine: &crate::desk::engine::EngineBackend,
     session: &DeskSession,
-    engine_conn: i32,
     keyframe_requests: std::sync::mpsc::Receiver<()>,
     cursor_requests: std::sync::mpsc::Receiver<()>,
-    stop: Arc<AtomicBool>,
 ) {
     use crate::proto::Message;
     use protobuf::Message as _;
 
+    let engine_conn = session.engine_conn;
     let mut first_frame = true;
     tracing::info!(session = %session.id, display = session.display, "引擎采集开始");
     let mut attach_deadline = Some(std::time::Instant::now() + STREAM_ATTACH_TIMEOUT);
-    while !stop.load(Ordering::SeqCst) {
-        session.expire_unattached_stream(&mut attach_deadline);
-        if stop.load(Ordering::SeqCst) {
-            break;
-        }
-        if SystemTime::now()
-            >= *session
-                .access_expires_at
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-        {
-            tracing::info!(session = %session.id, "访问到期，结束 desk 会话");
-            session.close("access_expired");
+    while !session.stop.load(Ordering::SeqCst) {
+        if !session.capture_active(&mut attach_deadline) {
             break;
         }
         // 新观众需要可解码的起始帧；引擎按 GOP 输出关键帧，这里等到下一帧即可，
@@ -1608,9 +1404,8 @@ fn run_engine_loop(
         // 无上限的排干会让帧轮询永远轮不到。
         for _ in 0..8 {
             match engine.poll_cursor(engine_conn) {
-                Ok(Some((cursor, is_shape))) => {
+                Ok(Some((cursor, _))) => {
                     let _ = session.cursors.send(Arc::new(cursor));
-                    let _ = is_shape;
                 }
                 Ok(None) => break,
                 Err(err) => {
@@ -1627,10 +1422,7 @@ fn run_engine_loop(
                         let is_format = matches!(&msg.union, Some(crate::proto::message_v1::message::Union::Misc(m)) if matches!(m.union, Some(crate::proto::message_v1::misc::Union::AudioFormat(_))));
                         let bytes = Arc::new(bytes);
                         if is_format {
-                            *session
-                                .audio_format
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner()) = Some(bytes.clone());
+                            *lock_recover(&session.audio_format) = Some(bytes.clone());
                         }
                         let _ = session.audio.send(bytes);
                     } else {
@@ -1664,8 +1456,7 @@ fn run_engine_loop(
                 if first_frame {
                     first_frame = false;
                     tracing::info!(session = %session.id, bytes = data.len(), key, "Desk 收到首个视频帧");
-                    session.publish_state(SessionStateKind::TransportReady, true);
-                    session.publish_state(SessionStateKind::Active, true);
+                    session.publish_stream_ready();
                 }
                 let Some(message)=crate::proto::video::packet(data,key,pts,codec,session.display as i32) else {
                     session.fail("video_packet_invalid");break;
@@ -1696,11 +1487,8 @@ fn run_engine_loop(
         }
     }
     {
-        let _guard = session
-            .endpoint_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _media = session.media_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_recover(&session.endpoint_lock);
+        let _media = lock_recover(&session.media_lock);
         if let Err(err) = engine.unsubscribe_conn(engine_conn) {
             tracing::warn!(%err, "引擎会话资源回收失败");
         }
@@ -1728,7 +1516,7 @@ fn capture_snapshot(
     encoder.request_keyframe();
     let mut encoded = encoder.encode(frame.width, frame.height, &frame.data)?;
     stamp_encoded(&mut encoded, media_epoch, last_output_pts);
-    if let Some(message) = to_message(&encoded, frame.width, frame.height) {
+    if let Some(message) = to_message(encoded) {
         let _ = session.frames.send(Arc::new(message));
         return Ok(true);
     }
@@ -1786,27 +1574,14 @@ fn cursor_messages(frame: &crate::desk::CursorFrame) -> Vec<Vec<u8>> {
 ///
 /// WS 每条 binary 就是一个 `hbb.Message`；这里同时设置 `display` 与 `pts`，
 /// 浏览器侧不需要再猜测时间基准。
-fn to_message(encoded: &EncodedFrame, width: u32, height: u32) -> Option<Vec<u8>> {
-    use crate::proto::{EncodedVideoFrame, EncodedVideoFrames, Message, VideoFrame};
+fn to_message(encoded: EncodedFrame) -> Option<Vec<u8>> {
     use protobuf::Message as _;
-
-    let mut frame = EncodedVideoFrame::new();
-    frame.data = encoded.data.clone();
-    frame.key = encoded.key;
-    frame.pts = encoded.pts_ms;
-    let mut frames = EncodedVideoFrames::new();
-    frames.frames.push(frame);
-    let mut video = VideoFrame::new();
-    video.set_h264s(frames);
-    video.display = 0;
-    let _ = (width, height);
-    let mut message = Message::new();
-    message.set_video_frame(video);
-    message.write_to_bytes().ok()
+    crate::proto::video::single_picture(encoded.data, encoded.key, encoded.pts_ms, 0,
+        crate::proto::video_frame::Union::H264s).write_to_bytes().ok()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::access::{AccessMode, LocalPrincipal};
 
@@ -1822,6 +1597,26 @@ mod tests {
             expires_at: SystemTime::UNIX_EPOCH + Duration::from_secs(10_000),
             absolute_expires_at: SystemTime::UNIX_EPOCH + Duration::from_secs(20_000),
             created_at: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn endpoint_checks_fields_before_scope_and_allows_either_direction_to_cancel() {
+        let mut owner = context();
+        let cancel = serde_json::json!({"action":"files.cancel", "transfer_id":1});
+        assert_eq!(authorize_endpoint(&cancel, &owner).unwrap_err().status, 403);
+        for scope in ["files.read", "files.write"] {
+            owner.principal.scopes = vec![scope.into()];
+            assert!(authorize_endpoint(&cancel, &owner).is_ok());
+            for (action, required) in [("files.download", "files.read"), ("files.rename", "files.write")] {
+                let mut request = serde_json::json!({"action":action, "path":"file"});
+                if action == "files.rename" { request["name"] = "new".into(); }
+                assert_eq!(authorize_endpoint(&request, &owner).is_ok(), scope == required);
+                request["root_id"] = "drive-C".into();
+                assert_eq!(authorize_endpoint(&request, &owner).is_ok(), scope == required);
+                request["root_id"] = "drive-c".into();
+                assert_eq!(authorize_endpoint(&request, &owner).unwrap_err().status, 400);
+            }
         }
     }
 
@@ -1863,7 +1658,11 @@ mod tests {
             }])
         }
         fn capabilities(&self) -> crate::desk::DeskCapabilities {
-            crate::desk::DeskCapabilities::none()
+            crate::desk::DeskCapabilities {
+                pointer: true, keyboard: true, privacy_screen: true,
+                clipboard_read: true, clipboard_write: true,
+                ..Default::default()
+            }
         }
         fn create_capturer(&self, _: u32) -> Result<Box<dyn crate::desk::Capturer>, ApiError> {
             Err(ApiError::new(500, codes::INTERNAL, "test capture failure"))
@@ -1894,6 +1693,28 @@ mod tests {
             Ok(())
         }
         fn release_all(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn snapshots_and_lookup_require_both_owner_identifiers() {
+        let manager = DeskSessionManager::new(Arc::new(ConcurrentBackend {
+            barrier: None,
+            fail_input: AtomicBool::new(false),
+        }));
+        let mut owner = context();
+        owner.expires_at = SystemTime::now() + Duration::from_secs(60);
+        let session = manager.create(&owner, "local", &CreateOptions::default()).unwrap();
+        assert_eq!(manager.snapshots_for(&owner)[0].business_session_id, session.id());
+        let mut other_session = owner.clone();
+        other_session.session_id += 1;
+        let mut other_user = owner.clone();
+        other_user.principal.principal_id = "other".into();
+        for other in [other_session, other_user] {
+            assert!(manager.snapshots_for(&other).is_empty());
+            assert_eq!(manager.find(&other, session.id()).unwrap_err().status, 404);
+        }
+        manager.close(&owner, session.id(), "test").unwrap();
+        assert!(manager.snapshots_for(&owner).is_empty());
     }
 
     #[tokio::test]
@@ -1932,19 +1753,63 @@ mod tests {
         assert_eq!(manager.session_count(), 1);
     }
 
-    #[tokio::test]
-    async fn failed_initialization_and_capture_release_session_capacity() {
+    fn test_manager(capacity: usize, fail_input: bool) -> (DeskSessionManager, AccessContext) {
         let manager = DeskSessionManager::with_settings(
             Arc::new(ConcurrentBackend {
                 barrier: None,
-                fail_input: AtomicBool::new(true),
+                fail_input: AtomicBool::new(fail_input),
             }),
             EncoderSettings::default(),
-            1,
+            capacity,
             "test",
         );
         let mut owner = context();
         owner.expires_at = SystemTime::now() + Duration::from_secs(60);
+        (manager, owner)
+    }
+
+    async fn joined_session(manager: &DeskSessionManager, owner: &AccessContext) -> Arc<DeskSession> {
+        let session = manager
+            .create(owner, "local", &CreateOptions::default())
+            .unwrap();
+        let joined = session.clone();
+        tokio::task::spawn_blocking(move || joined.join_worker(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        session
+    }
+
+    pub(crate) async fn ready_stream_session() -> (DeskSessionManager, Arc<DeskSession>) {
+        let (manager, owner) = test_manager(1, false);
+        let session = joined_session(&manager, &owner).await;
+        // 此处只测试已就绪状态下的订阅/关闭锁序，不启动真实采集。
+        *session.runtime.lock().unwrap() = Runtime::new();
+        session.closed.send_replace(false);
+        session.runtime.lock().unwrap().transition(SessionStateKind::TransportReady,true);
+        session.stop.store(false, Ordering::SeqCst);
+        (manager, session)
+    }
+
+    #[tokio::test]
+    async fn snapshot_features_follow_session_permissions() {
+        let (manager, owner) = test_manager(2, false);
+        for read_only in [false, true] {
+            let options = CreateOptions { read_only, ..Default::default() };
+            let session = manager.create(&owner, "local", &options).unwrap();
+            let info = session.info();
+            assert_eq!(info.features, session.capabilities().features());
+            assert_eq!(info.event_url, format!("/test/webclient/desk/api/v2/sessions/{}/events/", session.id()));
+            if read_only {
+                assert_eq!(info.features, ["desk.clipboard.read"]);
+            } else {
+                assert_eq!(info.features, manager.backend().capabilities().features());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_initialization_and_capture_release_session_capacity() {
+        let (manager, owner) = test_manager(1, true);
         assert_eq!(
             manager
                 .create(&owner, "local", &CreateOptions::default())
@@ -1982,32 +1847,16 @@ mod tests {
 
     #[tokio::test]
     async fn expired_desktop_session_rejects_input_even_before_capture_notices_expiry() {
-        let manager = DeskSessionManager::with_settings(
-            Arc::new(ConcurrentBackend {
-                barrier: None,
-                fail_input: AtomicBool::new(false),
-            }),
-            EncoderSettings::default(),
-            1,
-            "test",
-        );
-        let mut owner = context();
-        owner.expires_at = SystemTime::now() + Duration::from_secs(60);
-        let session = manager
-            .create(&owner, "local", &CreateOptions::default())
-            .unwrap();
-        let joined = session.clone();
-        tokio::task::spawn_blocking(move || joined.join_worker(Duration::from_secs(5)))
-            .await
-            .unwrap();
-        {
-            let mut runtime = session.runtime.lock().unwrap();
-            *runtime = Runtime::new();
-            runtime.transition(SessionStateKind::TransportReady, true);
-        }
-        session.stop.store(false, Ordering::SeqCst);
+        let (_manager, session) = ready_stream_session().await;
         *session.input.lock().unwrap() = Some(Box::new(TestInput));
         *session.access_expires_at.lock().unwrap() = SystemTime::UNIX_EPOCH;
+        assert_eq!(
+            session
+                .mouse(crate::desk::input::MouseInput::Move { x: 1, y: 1 })
+                .unwrap_err()
+                .status,
+            409
+        );
         assert_eq!(
             session
                 .key(crate::desk::input::KeyInput::Text("x".into()))
@@ -2033,24 +1882,9 @@ mod tests {
             }
         }
 
-        let manager = Arc::new(DeskSessionManager::with_settings(
-            Arc::new(ConcurrentBackend {
-                barrier: None,
-                fail_input: AtomicBool::new(false),
-            }),
-            EncoderSettings::default(),
-            2,
-            "test",
-        ));
-        let mut owner = context();
-        owner.expires_at = SystemTime::now() + Duration::from_secs(60);
-        let old = manager
-            .create(&owner, "local", &CreateOptions::default())
-            .unwrap();
-        let joined = old.clone();
-        tokio::task::spawn_blocking(move || joined.join_worker(Duration::from_secs(5)))
-            .await
-            .unwrap();
+        let (manager, owner) = test_manager(2, false);
+        let manager = Arc::new(manager);
+        let old = joined_session(&manager, &owner).await;
         *old.runtime.lock().unwrap() = Runtime::new();
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -2073,28 +1907,7 @@ mod tests {
 
     #[tokio::test]
     async fn stream_subscription_and_last_stream_close_are_atomic() {
-        let manager = DeskSessionManager::with_settings(
-            Arc::new(ConcurrentBackend {
-                barrier: None,
-                fail_input: AtomicBool::new(false),
-            }),
-            EncoderSettings::default(),
-            1,
-            "test",
-        );
-        let mut owner = context();
-        owner.expires_at = SystemTime::now() + Duration::from_secs(60);
-        let session = manager
-            .create(&owner, "local", &CreateOptions::default())
-            .unwrap();
-        let joined = session.clone();
-        tokio::task::spawn_blocking(move || joined.join_worker(Duration::from_secs(5)))
-            .await
-            .unwrap();
-        // 此处只测试已就绪状态下的订阅/关闭锁序，不启动真实采集。
-        *session.runtime.lock().unwrap() = Runtime::new();
-        session.closed.send_replace(false);
-        session.runtime.lock().unwrap().transition(SessionStateKind::TransportReady,true);
+        let (_manager, session) = ready_stream_session().await;
         let legacy = session.subscribe_frames().unwrap();
         assert!(session.subscribe_frames_v2().is_err());
         drop(legacy);
@@ -2262,7 +2075,7 @@ mod tests {
             key: true,
             pts_ms: 42,
         };
-        let bytes = to_message(&encoded, 1280, 720).unwrap();
+        let bytes = to_message(encoded).unwrap();
         let message = Message::parse_from_bytes(&bytes).unwrap();
         let Some(Union::VideoFrame(video)) = message.union else {
             panic!("expected video frame");

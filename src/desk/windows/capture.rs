@@ -35,7 +35,7 @@ use winapi::um::wingdi::*;
 use winapi::um::winnt::HRESULT;
 
 use crate::desk::{CaptureMode, Capturer, DisplayGeometry, RgbaFrame};
-use crate::json::{codes, ApiError};
+use crate::json::ApiError;
 
 /// COM 智能指针：只做 Release，不 clone。
 struct ComPtr<T>(*mut T);
@@ -705,11 +705,7 @@ pub fn enumerate_displays() -> Result<Vec<DisplayGeometry>, ApiError> {
         }
     }
     if displays.is_empty() {
-        return Err(ApiError::new(
-            503,
-            codes::DESK_ENGINE,
-            "no attached display",
-        ));
+        return Err(ApiError::desk_engine("no attached display"));
     }
     // 主显示器优先，其余按虚拟桌面位置排序，保证索引稳定。
     displays.sort_by_key(|d| (!d.primary, d.x, d.y));
@@ -752,7 +748,7 @@ fn primary_display_name() -> Option<String> {
 
 fn engine_error(err: io::Error) -> ApiError {
     tracing::error!(error = %err, "枚举显示器失败");
-    ApiError::new(503, codes::DESK_ENGINE, "display enumeration failed")
+    ApiError::desk_engine("display enumeration failed")
 }
 
 #[cfg(test)]

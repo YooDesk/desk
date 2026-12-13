@@ -113,11 +113,12 @@ pub extern "C" fn yd_engine_poll_audio(
 #[path = "clipboard_retry.rs"]
 mod clipboard_retry;
 
-fn clipboard(v: &Value, raw: &[u8]) -> Result<(Value, Vec<u8>), Fault> {
+fn clipboard_packet(input: &[u8]) -> Result<Vec<u8>, Fault> {
+    use clipboard_wire::{encode, Content};
+    let content = clipboard_wire::decode(input).map_err(invalid)?;
     #[cfg(target_os = "linux")]
     if crate::wayland_portal::enabled() {
-        return crate::wayland_portal::clipboard(v, raw)
-            .map_err(|(status, message)| fault(status, &message));
+        return portal_packet(content);
     }
     let mut guard = CLIPBOARD.lock().unwrap();
     if guard.is_none() {
@@ -126,31 +127,16 @@ fn clipboard(v: &Value, raw: &[u8]) -> Result<(Value, Vec<u8>), Fault> {
     let board = guard
         .as_mut()
         .ok_or_else(|| fault(503, "clipboard unavailable"))?;
-    if v["action"] == "clipboard.write" {
-        let content = &v["content"];
-        let data = match content["kind"].as_str() {
-            Some("text") => arboard::ClipboardData::Text(string(content, "text")?.to_owned()),
-            Some("image") => {
-                let width = number(content, "width")? as usize;
-                let height = number(content, "height")? as usize;
-                let bytes = raw.to_vec();
-                if width == 0
-                    || height == 0
-                    || width.checked_mul(height).and_then(|n| n.checked_mul(4)) != Some(bytes.len())
-                    || bytes.len() > 16 << 20
-                {
-                    return Err(fault(400, "invalid clipboard image"));
-                }
-                arboard::ClipboardData::Image(arboard::ImageData::Rgba(arboard::ImageRgba {
-                    width,
-                    height,
-                    bytes: bytes.into(),
-                }))
-            }
-            _ => return Err(fault(400, "invalid clipboard kind")),
-        };
+    let write = match content {
+        Content::Empty => None,
+        Content::Text(text) => Some(arboard::ClipboardData::Text(text.to_owned())),
+        Content::Image { width, height, bytes } => Some(arboard::ClipboardData::Image(
+            arboard::ImageData::rgba(width as usize, height as usize, bytes.to_vec().into()),
+        )),
+    };
+    if let Some(data) = write {
         board.set_formats(&[data]).map_err(engine_error)?;
-        return Ok((json!({"applied":true}), Vec::new()));
+        return encode(Content::Empty).map_err(invalid);
     }
     // 与 RustDesk clipboard_service 使用同一 arboard fork；读写去重留在会话层，
     // 不添加上游跨原生客户端的 owner marker，以免隐藏控制端刚写入的内容。
@@ -162,21 +148,47 @@ fn clipboard(v: &Value, raw: &[u8]) -> Result<(Value, Vec<u8>), Fault> {
         |error| matches!(error, arboard::Error::ClipboardOccupied),
     )
         .map_err(engine_error)?;
-    for content in data {
-        match content {
-            arboard::ClipboardData::Text(text) => return Ok((json!({"kind":"text","text":text}), Vec::new())),
+    drop(guard);
+    clipboard_reply(&data)
+}
+
+fn clipboard_reply(data: &[arboard::ClipboardData]) -> Result<Vec<u8>, Fault> {
+    use clipboard_wire::{encode, Content, MAX_BYTES};
+    for item in data {
+        let reply = match item {
+            arboard::ClipboardData::Text(text) => Content::Text(text),
             arboard::ClipboardData::Image(arboard::ImageData::Rgba(image)) => {
-                if image.bytes.len() > 16 << 20 {
+                if image.bytes.len() > MAX_BYTES {
                     return Err(fault(413, "clipboard image too large"));
                 }
-                return Ok(
-                    (json!({"kind":"image","mime":"image/rgba","width":image.width,"height":image.height}), image.bytes.to_vec()),
-                );
+                Content::Image {
+                    width: image.width as u32,
+                    height: image.height as u32,
+                    bytes: &image.bytes,
+                }
             }
-            _ => {}
-        }
+            _ => continue,
+        };
+        return encode(reply).map_err(invalid);
     }
-    Ok((Value::Null, Vec::new()))
+    encode(Content::Empty).map_err(invalid)
+}
+
+#[test]
+fn native_clipboard_reply_preserves_format_priority_and_pixels() {
+    use arboard::{ClipboardData, ImageData};
+    use clipboard_wire::{decode, Content};
+    let pixels = [0, 127, 255, 1];
+    let data = [
+        ClipboardData::Unsupported,
+        ClipboardData::Text("text".into()),
+        ClipboardData::Image(ImageData::rgba(1, 1, pixels.to_vec().into())),
+    ];
+    assert_eq!(decode(&clipboard_reply(&data).unwrap()), Ok(Content::Text("text")));
+    assert_eq!(decode(&clipboard_reply(&data[..1]).unwrap()), Ok(Content::Empty));
+    let image = Content::Image { width: 1, height: 1, bytes: &pixels };
+    assert_eq!(decode(&clipboard_reply(&data[2..]).unwrap()), Ok(image));
+    assert_eq!(clipboard_packet(b"YDC1").unwrap_err().status, 400);
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -429,7 +441,7 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, Fault> {
 }
 
 fn default_root() -> Result<PathBuf, Fault> {
-    let p = match std::env::var_os(format!("{}_DESK_FILE_ROOT", env!("PRODUCT_ID").replace('-', "_"))) {
+    let p = match crate::product_env::var_os("DESK_FILE_ROOT") {
         Some(p) => PathBuf::from(p),
         None => PathBuf::from(
             std::env::var_os("USERPROFILE")
@@ -951,7 +963,7 @@ fn files_endpoint(conn: i32, v: &Value) -> Result<Value, Fault> {
                 "platform":if cfg!(windows) {"windows"} else {"unix"},"entries":entries,"truncated":truncated}),
             )
         }
-        _ => files_with_context(conn, v, &mut jobs().lock().unwrap(), runtime()?),
+        _ => files_with_context(conn, v, &mut jobs().lock().unwrap()),
     }
 }
 
@@ -959,8 +971,8 @@ fn files_with_context(
     conn: i32,
     v: &Value,
     guard: &mut HashMap<i32, Job>,
-    rt: &tokio::runtime::Runtime,
 ) -> Result<Value, Fault> {
+    runtime()?;
     let action = string(v, "action")?;
     if matches!(action, "files.create" | "files.rename" | "files.delete") {
         return manage_file(v, &guard);
@@ -1043,7 +1055,7 @@ fn files_with_context(
         return Err(fault(400, "file payload requires the binary transfer interface"));
     }
     let job = guard
-        .get_mut(&id)
+        .get(&id)
         .filter(|j| j.conn == conn)
         .ok_or_else(|| fault(404, "transfer not found"))?;
     if action == "files.cancel" {
@@ -1051,16 +1063,10 @@ fn files_with_context(
         return Ok(json!({"cancelled":true}));
     }
     if action == "files.commit" {
-        if job.destination.is_none() {
-            return Err(fault(400, "upload required"));
-        }
+        let mut destination = job.destination.clone().ok_or_else(|| fault(400, "upload required"))?;
         if job.offset != job.size {
             return Err(fault(409, "upload incomplete"));
         }
-        let destination = job
-            .destination
-            .clone()
-            .ok_or_else(|| fault(400, "upload required"))?;
         let payload = job
             .upload
             .as_ref()
@@ -1069,39 +1075,18 @@ fn files_with_context(
         if payload.0.metadata().map_err(engine_error)?.len() != job.size {
             return Err(fault(409, "upload size mismatch"));
         }
-        let payload = job.upload.take().expect("upload validated above");
         // Publish the open file atomically without replacing an existing destination.
-        let publish = (|| {
-            let mut destination = destination;
-            for attempt in 0..10_000 {
-                destination = available_destination(&destination, |candidate| {
-                    destination_reserved(&guard, candidate, Some(id))
-                })?;
-                match payload.publish(&destination) {
-                    Ok(()) => break,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 9999 =>
-                    {
-                        continue
-                    }
-                    Err(error) => return Err(engine_error(error)),
-                }
+        for attempt in 0..10_000 {
+            destination = available_destination(&destination, |candidate| {
+                destination_reserved(guard, candidate, Some(id))
+            })?;
+            match payload.publish(&destination) {
+                Ok(()) => break,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 9999 => continue,
+                Err(error) => return Err(engine_error(error)),
             }
-            Ok(fs::get_file_name(&destination))
-        })();
-        let name = match publish {
-            Ok(name) => {
-                drop(payload);
-                name
-            }
-            Err(err) => {
-                guard
-                    .get_mut(&id)
-                    .expect("upload remains registered")
-                    .upload = Some(payload);
-                return Err(err);
-            }
-        };
+        }
+        let name = fs::get_file_name(&destination);
         guard.remove(&id);
         return Ok(json!({"committed":true,"name":name}));
     }
@@ -1251,15 +1236,16 @@ fn dispatch(conn: i32, v: &Value) -> Result<Value, Fault> {
     }
 }
 
-fn clipboard_packet(input: &[u8]) -> Result<Vec<u8>, Fault> {
-    use clipboard_wire::{Content, decode, encode};
-    let content = decode(input).map_err(invalid)?;
+#[cfg(target_os = "linux")]
+fn portal_packet(content: clipboard_wire::Content<'_>) -> Result<Vec<u8>, Fault> {
+    use clipboard_wire::{Content, encode};
     let (value, raw) = match content {
         Content::Empty => (json!({"action":"clipboard.read"}), &[][..]),
         Content::Text(text) => (json!({"action":"clipboard.write","content":{"kind":"text","text":text}}), &[][..]),
         Content::Image { width, height, bytes } => (json!({"action":"clipboard.write","content":{"kind":"image","width":width,"height":height}}), bytes),
     };
-    let (value, bytes) = clipboard(&value, raw)?;
+    let (value, bytes) = crate::wayland_portal::clipboard(&value, raw)
+        .map_err(|(status, message)| fault(status, &message))?;
     let content = match value["kind"].as_str() {
         Some("text") => Content::Text(value["text"].as_str().ok_or_else(|| fault(503,"invalid clipboard text"))?),
         Some("image") => Content::Image { width: number(&value,"width")? as u32, height: number(&value,"height")? as u32, bytes: &bytes },
@@ -1276,27 +1262,35 @@ pub extern "C" fn yd_engine_endpoint(
     out: *mut u8,
     cap: usize,
 ) -> c_int {
+    endpoint_reply(input, len, out, cap, |bytes| {
+        if bytes.starts_with(clipboard_wire::MAGIC) {
+            return clipboard_packet(bytes).map(Reply::Binary);
+        }
+        let request = serde_json::from_slice(bytes).map_err(invalid)?;
+        dispatch(conn, &request).map(Reply::Data)
+    })
+}
+
+enum Reply {
+    Data(Value),
+    Binary(Vec<u8>),
+}
+
+fn endpoint_reply(
+    input: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+    handle: impl FnOnce(&[u8]) -> Result<Reply, Fault>,
+) -> c_int {
     if input.is_null() || out.is_null() || len > 24 << 20 || cap < 24 << 20 {
         return -1;
     }
-    let input_bytes = unsafe { std::slice::from_raw_parts(input, len) };
-    if input_bytes.starts_with(clipboard_wire::MAGIC) {
-        let bytes = match clipboard_packet(input_bytes) {
-            Ok(bytes) => bytes,
-            Err(error) => match serde_json::to_vec(&json!({"error":error.message,"status":error.status})) { Ok(bytes) => bytes, Err(_) => return -1 },
-        };
-        if bytes.len() > cap { return -1; }
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()); }
-        return bytes.len() as c_int;
-    }
-    let parsed = serde_json::from_slice::<Value>(unsafe { std::slice::from_raw_parts(input, len) })
-        .map_err(invalid);
-    let result = parsed.and_then(|v| dispatch(conn, &v));
-    let value = match result {
-        Ok(v) => json!({"data":v}),
-        Err(e) => json!({"error":e.message,"status":e.status}),
-    };
-    let Ok(bytes) = serde_json::to_vec(&value) else {
+    let Ok(bytes) = (match handle(unsafe { std::slice::from_raw_parts(input, len) }) {
+        Ok(Reply::Binary(bytes)) => Ok(bytes),
+        Ok(Reply::Data(data)) => serde_json::to_vec(&json!({"data":data})),
+        Err(error) => serde_json::to_vec(&json!({"error":error.message,"status":error.status})),
+    }) else {
         return -1;
     };
     if bytes.len() > cap {
@@ -1312,13 +1306,41 @@ pub extern "C" fn yd_engine_endpoint(
 mod file_root_tests {
     use super::*;
 
+    fn test_directory(label: &str) -> PathBuf {
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = parent.join(format!("desk-{label}-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let path = path.canonicalize().unwrap();
+        assert_eq!(path.parent(), Some(parent.as_path()));
+        path
+    }
+
+    #[test]
+    fn file_endpoint_keeps_desktop_requests_out() {
+        let mut output = vec![0; 24 << 20];
+        let request = br#"{"action":"capabilities"}"#;
+        let invoke = |endpoint: extern "C" fn(i32, *const u8, usize, *mut u8, usize) -> i32,
+                      buffer: &mut [u8]| {
+            endpoint(0, request.as_ptr(), request.len(), buffer.as_mut_ptr(), buffer.len())
+        };
+        assert_eq!(invoke(yd_engine_endpoint, &mut output[..32]), -1);
+        let count = invoke(yd_engine_file_endpoint, &mut output);
+        let error: Value = serde_json::from_slice(&output[..count as usize]).unwrap();
+        assert_eq!(error, json!({"status":400,"error":"file action required"}));
+        let count = invoke(yd_engine_endpoint, &mut output);
+        let reply: Value = serde_json::from_slice(&output[..count as usize]).unwrap();
+        assert!(reply["data"]["hdr"].is_boolean());
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_short_alias_cannot_reach_staging_directory() {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
-        let root = std::env::temp_dir().join(format!("desk-short-path-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = test_directory("short-path");
         let staging = root.join(format!("{TRANSFER_DIRECTORY_PREFIX}12345-67890"));
         std::fs::create_dir(&staging).unwrap();
         let input: Vec<u16> = staging.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -1342,13 +1364,7 @@ mod file_root_tests {
 
     #[test]
     fn directory_listing_reports_truncation_and_hides_staging() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("desk-list-test-{}-{nonce}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
+        let root = test_directory("list");
         std::fs::create_dir(root.join(".DESK-TRANSFER-EXAMPLE-OTHER-1-2")).unwrap();
         std::fs::write(root.join("visible"), b"data").unwrap();
         let (entries, truncated) = list_directory(&root).unwrap();
@@ -1369,16 +1385,7 @@ mod file_root_tests {
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn upload_publishes_open_file_without_replacing_destination() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "desk-publish-test-{}-{nonce}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = test_directory("publish");
         let source = root.join("payload.download");
         let destination = root.join("published");
         let mut upload = UploadPayload::create(&source).unwrap();
@@ -1402,16 +1409,39 @@ mod file_root_tests {
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
+    fn failed_commit_can_retry_without_overwriting_a_new_file() {
+        let root = test_directory("retry");
+        let destination = root.join("missing").join("item.txt");
+        let mut payload = UploadPayload::create(&root.join("payload")).unwrap();
+        payload.0.write_all(b"data").unwrap();
+        let job = Job {
+            conn: 7,
+            size: 4,
+            offset: 4,
+            upload: Some(payload),
+            destination: Some(destination.clone()),
+            staging: None,
+            temporary: None,
+            source: None,
+            transfer: None,
+        };
+        let mut pending = HashMap::from([(1, job)]);
+        let request = json!({"action":"files.commit","transfer_id":1});
+        assert!(files_with_context(7, &request, &mut pending).is_err());
+        std::fs::create_dir(root.join("missing")).unwrap();
+        std::fs::write(&destination, b"keep").unwrap();
+        let reply = files_with_context(7, &request, &mut pending).unwrap();
+        assert_eq!(reply, json!({"committed":true,"name":"item (2).txt"}));
+        assert!(pending.is_empty());
+        assert_eq!(std::fs::read(destination).unwrap(), b"keep");
+        assert_eq!(std::fs::read(root.join("missing").join("item (2).txt")).unwrap(), b"data");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
     fn staging_drop_preserves_replacement_and_cleans_owned_directory() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "desk-staging-test-{}-{nonce}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&root).unwrap();
+        let root = test_directory("staging");
         let path = root.join(format!("{TRANSFER_DIRECTORY_PREFIX}7-42"));
         let staging =
             StagingDirectory::create(7, 42, &path).unwrap_or_else(|err| panic!("{}", err.message));
@@ -1472,11 +1502,7 @@ mod file_root_tests {
 
     #[test]
     fn management_never_overwrites_and_rejects_root_and_busy_paths() {
-        let directory = std::env::temp_dir()
-            .canonicalize()
-            .expect("temp")
-            .join(format!("desk-manage-{}", std::process::id()));
-        std::fs::create_dir(&directory).expect("isolated test directory");
+        let directory = test_directory("manage");
         let (id, root) = system_roots()
             .unwrap_or_else(|_| panic!("roots unavailable"))
             .into_iter()
@@ -1537,20 +1563,7 @@ mod file_root_tests {
 
     #[test]
     fn duplicate_upload_names_keep_extension_and_windows_numbering() {
-        let temporary_root = std::env::temp_dir().canonicalize().expect("temporary root");
-        let directory = temporary_root.join(format!(
-            "desk-name-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("time")
-                .as_nanos()
-        ));
-        std::fs::create_dir(&directory).expect("test directory");
-        assert!(directory
-            .canonicalize()
-            .expect("canonical test directory")
-            .starts_with(&temporary_root));
+        let directory = test_directory("name");
         for name in ["报告.tar.gz", "报告.tar (2).gz", "文件", ".env"] {
             std::fs::write(directory.join(name), b"original").expect("original file");
         }
@@ -1586,31 +1599,13 @@ pub extern "C" fn yd_engine_file_endpoint(
     out: *mut u8,
     cap: usize,
 ) -> c_int {
-    if input.is_null() || out.is_null() || len > 24 << 20 || cap < 24 << 20 {
-        return -1;
-    }
-    let result = serde_json::from_slice::<Value>(unsafe { std::slice::from_raw_parts(input, len) })
-        .map_err(invalid)
-        .and_then(|v| {
-            if !string(&v, "action")?.starts_with("files.") {
-                return Err(fault(400, "file action required"));
-            }
-            files_endpoint(conn, &v)
-        });
-    let value = match result {
-        Ok(data) => json!({"data":data}),
-        Err(error) => json!({"error":error.message,"status":error.status}),
-    };
-    let Ok(bytes) = serde_json::to_vec(&value) else {
-        return -1;
-    };
-    if bytes.len() > cap {
-        return -1;
-    }
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
-    }
-    bytes.len() as c_int
+    endpoint_reply(input, len, out, cap, |bytes| {
+        let request: Value = serde_json::from_slice(bytes).map_err(invalid)?;
+        if !string(&request, "action")?.starts_with("files.") {
+            return Err(fault(400, "file action required"));
+        }
+        files_endpoint(conn, &request).map(Reply::Data)
+    })
 }
 
 /// 授权会话结束时只回收父进程文件任务，不触碰桌面 worker 或音频服务。

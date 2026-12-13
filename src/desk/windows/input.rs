@@ -21,9 +21,10 @@ use winapi::um::winuser::*;
 
 use crate::desk::input::{control_key, KeyInput, MouseButton, MouseInput};
 use crate::desk::{CursorFrame, CursorSource, InputSink};
-use crate::json::{codes, ApiError};
+use crate::json::ApiError;
 
 /// 注入器实例；每个会话一个，记录按下的键与按钮用于退出时释放。
+#[derive(Default)]
 pub struct WinInput {
     pressed_keys: HashSet<(u16, bool)>,
     pressed_buttons: HashSet<MouseButton>,
@@ -32,23 +33,19 @@ pub struct WinInput {
 impl WinInput {
     /// 创建注入器。
     pub fn new() -> Self {
-        Self {
-            pressed_keys: HashSet::new(),
-            pressed_buttons: HashSet::new(),
-        }
+        Self::default()
     }
 
-    fn send(&self, input: INPUT) -> Result<(), ApiError> {
-        let mut input = input;
+    fn send(mut input: INPUT) -> Result<(), ApiError> {
         let sent = unsafe { SendInput(1, &mut input as *mut _, size_of::<INPUT>() as i32) };
         if sent == 1 {
             Ok(())
         } else {
-            Err(ApiError::new(503, codes::DESK_ENGINE, "SendInput rejected"))
+            Err(ApiError::desk_engine("SendInput rejected"))
         }
     }
 
-    fn mouse_event(&self, flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), ApiError> {
+    fn mouse_event(flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), ApiError> {
         let mut input: INPUT = unsafe { std::mem::zeroed() };
         input.type_ = INPUT_MOUSE;
         unsafe {
@@ -61,10 +58,21 @@ impl WinInput {
                 dwExtraInfo: 0,
             };
         }
-        self.send(input)
+        Self::send(input)
     }
 
-    fn key_event(&self, flags: u32, vk: u16, scan: u16) -> Result<(), ApiError> {
+    fn button_event(button: MouseButton, down: bool) -> Result<(), ApiError> {
+        let (press, release, data) = match button {
+            MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
+            MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+            MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
+            MouseButton::Back => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON1 as u32),
+            MouseButton::Forward => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON2 as u32),
+        };
+        Self::mouse_event(if down { press } else { release }, 0, 0, data)
+    }
+
+    fn key_event(flags: u32, vk: u16, scan: u16) -> Result<(), ApiError> {
         let mut input: INPUT = unsafe { std::mem::zeroed() };
         input.type_ = INPUT_KEYBOARD;
         unsafe {
@@ -76,7 +84,7 @@ impl WinInput {
                 dwExtraInfo: 0,
             };
         }
-        self.send(input)
+        Self::send(input)
     }
 
     /// 把虚拟桌面像素坐标转换为 `MOUSEEVENTF_ABSOLUTE` 需要的 0..=65535 归一化值。
@@ -94,53 +102,15 @@ impl WinInput {
     ///
     /// 只映射键盘输入必需的控制键；未列出的码返回 `None`，由调用方明确拒绝。
     fn control_key_to_vk(code: i32) -> Option<u16> {
-        let vk = match code {
-            control_key::BACKSPACE => VK_BACK,
-            control_key::TAB => VK_TAB,
-            control_key::RETURN => VK_RETURN,
-            control_key::SHIFT => VK_LSHIFT,
-            control_key::R_SHIFT => VK_RSHIFT,
-            control_key::CONTROL => VK_LCONTROL,
-            control_key::R_CONTROL => VK_RCONTROL,
-            control_key::ALT => VK_LMENU,
-            control_key::R_ALT => VK_RMENU,
-            control_key::META => VK_LWIN,
-            control_key::R_WIN => VK_RWIN,
-            control_key::ESCAPE => VK_ESCAPE,
-            control_key::SPACE => VK_SPACE,
-            control_key::CAPS_LOCK => VK_CAPITAL,
-            control_key::NUM_LOCK => VK_NUMLOCK,
-            control_key::SCROLL_LOCK => VK_SCROLL,
-            control_key::PAGE_UP => VK_PRIOR,
-            control_key::PAGE_DOWN => VK_NEXT,
-            control_key::END => VK_END,
-            control_key::HOME => VK_HOME,
-            control_key::LEFT_ARROW => VK_LEFT,
-            control_key::UP_ARROW => VK_UP,
-            control_key::RIGHT_ARROW => VK_RIGHT,
-            control_key::DOWN_ARROW => VK_DOWN,
-            control_key::INSERT => VK_INSERT,
-            control_key::DELETE => VK_DELETE,
-            control_key::F1 => VK_F1,
-            control_key::F2 => VK_F2,
-            control_key::F3 => VK_F3,
-            control_key::F4 => VK_F4,
-            control_key::F10 => VK_F10,
-            control_key::F11 => VK_F11,
-            control_key::F12 => VK_F12,
-            control_key::NUMPAD_0..=control_key::NUMPAD_9 => {
-                VK_NUMPAD0 + code - control_key::NUMPAD_0
-            }
-            control_key::NUMPAD_DECIMAL => VK_DECIMAL,
-            control_key::NUMPAD_DIVIDE => VK_DIVIDE,
-            control_key::NUMPAD_MULTIPLY => VK_MULTIPLY,
-            control_key::NUMPAD_SUBTRACT => VK_SUBTRACT,
-            control_key::NUMPAD_ADD => VK_ADD,
-            control_key::NUMPAD_ENTER => VK_RETURN,
-            control_key::NUMPAD_EQUAL => 0x92, // VK_OEM_NEC_EQUAL
-            _ => return None,
-        };
-        Some(vk as u16)
+        macro_rules! virtual_keys {
+            ($($key:ident = $number:literal => $name:ident, $vk:ident $(, $detail:literal)?;)+) => {
+                match code {
+                    $(control_key::$key => Some($vk as u16),)+
+                    _ => None,
+                }
+            };
+        }
+        crate::desk::control_keys::define!(virtual_keys)
     }
 
     fn control_key_is_extended(code: i32) -> bool {
@@ -158,17 +128,13 @@ impl WinInput {
     /// 按 Unicode 码元注入一个字符（不依赖目标机键盘布局）。
     fn unicode_input(&self, unit: u16, down: bool) -> Result<(), ApiError> {
         let flags = if down { 0 } else { KEYEVENTF_KEYUP } | KEYEVENTF_UNICODE;
-        self.key_event(flags, 0, unit)
+        Self::key_event(flags, 0, unit)
     }
 
     /// 注入文本：逐 UTF-16 码元按下再抬起，代理对由系统合成。
     fn send_text(&mut self, text: &str) -> Result<(), ApiError> {
         if text.len() > MAX_TEXT_BYTES {
-            return Err(ApiError::new(
-                400,
-                codes::INVALID_REQUEST,
-                "text payload too large",
-            ));
+            return Err(ApiError::invalid_request("text payload too large"));
         }
         for unit in text.encode_utf16() {
             self.unicode_input(unit, true)?;
@@ -185,50 +151,34 @@ impl WinInput {
         let mut buf = [0u16; 2];
         let units = ch.encode_utf16(&mut buf);
         if units.len() != 1 {
-            return Err(ApiError::new(
-                400,
-                codes::INVALID_REQUEST,
-                "layout key must be a BMP character",
-            ));
+            return Err(ApiError::invalid_request("layout key must be a BMP character"));
         }
         let value = units[0];
         if value > 0x7f {
-            return Err(ApiError::new(
-                400,
-                codes::INVALID_REQUEST,
-                "layout key must be ASCII",
-            ));
+            return Err(ApiError::invalid_request("layout key must be ASCII"));
         }
         let scan = unsafe { VkKeyScanW(value) };
         if scan == -1 {
-            return Err(ApiError::new(
-                400,
-                codes::INVALID_REQUEST,
-                "character is not reachable in the current layout",
-            ));
+            return Err(ApiError::invalid_request("character is not reachable in the current layout"));
         }
         let vk = (scan as u16) & 0xff;
         let modifiers = ((scan as u16) >> 8) & 0xff;
         // 只接受无修饰或仅 Shift 的字符；Ctrl/Alt 组合需要用户显式发送控制键。
         if modifiers & 0x6 != 0 {
-            return Err(ApiError::new(
-                400,
-                codes::INVALID_REQUEST,
-                "character requires ctrl/alt in the current layout",
-            ));
+            return Err(ApiError::invalid_request("character requires ctrl/alt in the current layout"));
         }
         let shift = modifiers & 0x1 != 0;
         let vk_scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
         if down && shift {
-            self.key_event(0, VK_SHIFT as u16, unsafe {
+            Self::key_event(0, VK_SHIFT as u16, unsafe {
                 MapVirtualKeyW(VK_SHIFT as u32, MAPVK_VK_TO_VSC) as u16
             })?;
         }
         self.press_check_vk(vk, false, down)?;
         let flags = if down { 0 } else { KEYEVENTF_KEYUP };
-        let result = self.key_event(flags, vk, vk_scan);
+        let result = Self::key_event(flags, vk, vk_scan);
         if !down && shift {
-            let _ = self.key_event(KEYEVENTF_KEYUP, VK_SHIFT as u16, unsafe {
+            let _ = Self::key_event(KEYEVENTF_KEYUP, VK_SHIFT as u16, unsafe {
                 MapVirtualKeyW(VK_SHIFT as u32, MAPVK_VK_TO_VSC) as u16
             });
         }
@@ -238,12 +188,6 @@ impl WinInput {
 
 /// 单次文本注入上限（UTF-8 字节）。过大的粘贴应由剪贴板通道承担。
 const MAX_TEXT_BYTES: usize = 4096;
-
-impl Default for WinInput {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 impl InputSink for WinInput {
     fn mouse(&mut self, event: MouseInput) -> Result<(), ApiError> {
@@ -258,50 +202,24 @@ impl InputSink for WinInput {
                     )
                 };
                 let dx = Self::to_absolute(x, vx, vw).ok_or_else(|| {
-                    ApiError::new(503, codes::DESK_ENGINE, "virtual screen unavailable")
+                    ApiError::desk_engine("virtual screen unavailable")
                 })?;
                 let dy = Self::to_absolute(y, vy, vh).ok_or_else(|| {
-                    ApiError::new(503, codes::DESK_ENGINE, "virtual screen unavailable")
+                    ApiError::desk_engine("virtual screen unavailable")
                 })?;
-                self.mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, dx, dy, 0)
+                Self::mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, dx, dy, 0)
             }
-            MouseInput::MoveRelative { dx, dy } => self.mouse_event(MOUSEEVENTF_MOVE, dx, dy, 0),
+            MouseInput::MoveRelative { dx, dy } => Self::mouse_event(MOUSEEVENTF_MOVE, dx, dy, 0),
             MouseInput::Down { button } => {
-                let flag = match button {
-                    MouseButton::Left => MOUSEEVENTF_LEFTDOWN,
-                    MouseButton::Right => MOUSEEVENTF_RIGHTDOWN,
-                    MouseButton::Middle => MOUSEEVENTF_MIDDLEDOWN,
-                    MouseButton::Back | MouseButton::Forward => MOUSEEVENTF_XDOWN,
-                };
-                let data = match button {
-                    MouseButton::Back => XBUTTON1 as u32,
-                    MouseButton::Forward => XBUTTON2 as u32,
-                    _ => 0,
-                };
                 if self.pressed_buttons.contains(&button) {
-                    return Err(ApiError::new(
-                        409,
-                        codes::STATE_CONFLICT,
-                        "mouse button already pressed",
-                    ));
+                    return Err(ApiError::state_conflict("mouse button already pressed"));
                 }
-                self.mouse_event(flag, 0, 0, data)?;
+                Self::button_event(button, true)?;
                 self.pressed_buttons.insert(button);
                 Ok(())
             }
             MouseInput::Up { button } => {
-                let flag = match button {
-                    MouseButton::Left => MOUSEEVENTF_LEFTUP,
-                    MouseButton::Right => MOUSEEVENTF_RIGHTUP,
-                    MouseButton::Middle => MOUSEEVENTF_MIDDLEUP,
-                    MouseButton::Back | MouseButton::Forward => MOUSEEVENTF_XUP,
-                };
-                let data = match button {
-                    MouseButton::Back => XBUTTON1 as u32,
-                    MouseButton::Forward => XBUTTON2 as u32,
-                    _ => 0,
-                };
-                self.mouse_event(flag, 0, 0, data)?;
+                Self::button_event(button, false)?;
                 // 未按下也允许抬起：浏览器可能在会话建立前就按下了键。
                 self.pressed_buttons.remove(&button);
                 Ok(())
@@ -310,21 +228,10 @@ impl InputSink for WinInput {
                 horizontal,
                 vertical,
             } => {
-                if vertical != 0 {
-                    self.mouse_event(
-                        MOUSEEVENTF_WHEEL,
-                        0,
-                        0,
-                        (vertical * WHEEL_DELTA as i32) as u32,
-                    )?;
-                }
-                if horizontal != 0 {
-                    self.mouse_event(
-                        MOUSEEVENTF_HWHEEL,
-                        0,
-                        0,
-                        (horizontal * WHEEL_DELTA as i32) as u32,
-                    )?;
+                for (amount, flag) in [(vertical, MOUSEEVENTF_WHEEL), (horizontal, MOUSEEVENTF_HWHEEL)] {
+                    if amount != 0 {
+                        Self::mouse_event(flag, 0, 0, (amount * WHEEL_DELTA as i32) as u32)?;
+                    }
                 }
                 Ok(())
             }
@@ -343,38 +250,27 @@ impl InputSink for WinInput {
                     }
                 }
                 let vk = Self::control_key_to_vk(code).ok_or_else(|| {
-                    ApiError::new(400, codes::INVALID_REQUEST, "unsupported control key")
+                    ApiError::invalid_request("unsupported control key")
                 })?;
                 let extended = Self::control_key_is_extended(code);
                 let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
                 self.press_check_vk(vk, extended, down)?;
                 let flags = (if down { 0 } else { KEYEVENTF_KEYUP })
                     | if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
-                self.key_event(flags, vk, scan)
+                Self::key_event(flags, vk, scan)
             }
         }
     }
 
     fn release_all(&mut self) {
-        let releases: Vec<_> = self.pressed_buttons.iter().copied().collect();
-        for button in releases {
-            let (flag, data) = match button {
-                MouseButton::Left => (MOUSEEVENTF_LEFTUP, 0),
-                MouseButton::Right => (MOUSEEVENTF_RIGHTUP, 0),
-                MouseButton::Middle => (MOUSEEVENTF_MIDDLEUP, 0),
-                MouseButton::Back => (MOUSEEVENTF_XUP, XBUTTON1 as u32),
-                MouseButton::Forward => (MOUSEEVENTF_XUP, XBUTTON2 as u32),
-            };
-            let _ = self.mouse_event(flag, 0, 0, data);
+        for button in self.pressed_buttons.drain() {
+            let _ = Self::button_event(button, false);
         }
-        self.pressed_buttons.clear();
-        let keys: Vec<_> = self.pressed_keys.iter().copied().collect();
-        for (vk, extended) in keys {
+        for (vk, extended) in self.pressed_keys.drain() {
             let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
             let flags = KEYEVENTF_KEYUP | if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
-            let _ = self.key_event(flags, vk, scan);
+            let _ = Self::key_event(flags, vk, scan);
         }
-        self.pressed_keys.clear();
     }
 }
 
@@ -382,14 +278,9 @@ impl WinInput {
     fn press_check_vk(&mut self, vk: u16, extended: bool, down: bool) -> Result<(), ApiError> {
         let key = (vk, extended);
         if down {
-            if self.pressed_keys.contains(&key) {
-                return Err(ApiError::new(
-                    409,
-                    codes::STATE_CONFLICT,
-                    "key already pressed",
-                ));
+            if !self.pressed_keys.insert(key) {
+                return Err(ApiError::state_conflict("key already pressed"));
             }
-            self.pressed_keys.insert(key);
         } else {
             self.pressed_keys.remove(&key);
         }
@@ -431,6 +322,7 @@ pub fn cursor_position() -> Option<(i32, i32)> {
 ///
 /// 使用 `GetCursorInfo` 取当前句柄；`cursor_embedded` 的采集（光标画进帧里）不在本实现范围，
 /// 因此形状总是单独发送。
+#[derive(Default)]
 pub struct WinCursor {
     last_handle: u64,
     last_position: Option<(i32, i32)>,
@@ -445,17 +337,7 @@ pub struct WinCursor {
 impl WinCursor {
     /// 创建光标读取器。
     pub fn new() -> Self {
-        Self {
-            last_handle: 0,
-            last_position: None,
-            delivered_shape: false,
-        }
-    }
-}
-
-impl Default for WinCursor {
-    fn default() -> Self {
-        Self::new()
+        Self::default()
     }
 }
 
@@ -550,24 +432,9 @@ unsafe fn bitmap_to_rgba(cursor: HCURSOR) -> Option<CursorBitmap> {
     let mut mask: BITMAPINFO = std::mem::zeroed();
     mask.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
     // 先取尺寸：`GetDIBits` 要求位图非 NULL 才能拿到真实尺寸，因此分两步。
-    let width = if !icon.hbmMask.is_null() {
-        let mut bm: BITMAP = std::mem::zeroed();
-        if GetObjectW(
-            icon.hbmMask as *mut _,
-            size_of::<BITMAP>() as i32,
-            &mut bm as *mut _ as *mut _,
-        ) == 0
-        {
-            return None;
-        }
-        bm.bmWidth
-    } else {
-        0
-    };
-    if width <= 0 {
+    if icon.hbmMask.is_null() {
         return None;
     }
-    // 单色掩码高度是彩色位图两倍（XOR + AND），彩色位图高度取一半。
     let mut bm: BITMAP = std::mem::zeroed();
     if GetObjectW(
         icon.hbmMask as *mut _,
@@ -577,12 +444,13 @@ unsafe fn bitmap_to_rgba(cursor: HCURSOR) -> Option<CursorBitmap> {
     {
         return None;
     }
+    let width = bm.bmWidth;
     let height = if icon.hbmColor.is_null() {
         bm.bmHeight / 2
     } else {
         bm.bmHeight
     };
-    if height <= 0 || width > 512 || height > 512 {
+    if !(1..=512).contains(&width) || !(1..=512).contains(&height) {
         return None;
     }
     let (w, h) = (width as u32, height as u32);
@@ -613,11 +481,10 @@ unsafe fn bitmap_to_rgba(cursor: HCURSOR) -> Option<CursorBitmap> {
     let hotx = icon.xHotspot as i32;
     let hoty = icon.yHotspot as i32;
     // BGRA → RGBA。
-    let mut rgba = Vec::with_capacity(bgra.len());
-    for pixel in bgra.as_chunks::<4>().0 {
-        rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
     }
-    Some((hotx, hoty, w, h, rgba))
+    Some((hotx, hoty, w, h, bgra))
 }
 
 /// 保证 `ICONINFO` 里的位图句柄被释放。

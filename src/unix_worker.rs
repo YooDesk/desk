@@ -2,10 +2,10 @@
 #![allow(unsafe_code)]
 use crate::desk::engine::{
     rpc::{Reply, Transport},
-    worker::{read_frame, write_frame},
+    worker,
 };
-use crate::json::{codes, ApiError};
-use serde_json::{json, Value};
+use crate::json::ApiError;
+use serde_json::Value;
 use std::{
     fs, io,
     net::Shutdown,
@@ -137,7 +137,7 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "desktop IPC protocol")
 }
 fn engine_error() -> ApiError {
-    ApiError::new(503, codes::DESK_ENGINE, "desktop worker connection failed")
+    ApiError::desk_engine("desktop worker connection failed")
 }
 
 // 一个握手/请求共享同一绝对截止时间。SO_RCVTIMEO/SO_SNDTIMEO单独使用只约束
@@ -268,13 +268,7 @@ impl UnixEndpoint {
         // Darwin 的 accept 可以继承监听套接字的非阻塞状态。握手和 RPC 需要
         // 阻塞连接，由 DeadlineIo 为每次读写设置剩余期限。
         stream.set_nonblocking(false)?;
-        let nonce: [u8; 32] = rand::random();
-        let mut handshake = DeadlineIo::new(&mut stream, Duration::from_secs(10));
-        write_frame(&mut handshake, &json!({"v":1,"op":"hello"}), &nonce)?;
-        let (hello, echo) = read_frame(&mut handshake)?;
-        if hello != json!({"v":1,"op":"ready"}) || echo != nonce {
-            return Err(invalid());
-        }
+        worker::greet_worker(&mut DeadlineIo::new(&mut stream, Duration::from_secs(10)))?;
         Ok(Arc::new(UnixTransport {
             cancel: stream.try_clone()?,
             io: Mutex::new(Some(stream)),
@@ -339,52 +333,8 @@ impl UnixTransport {
         }
         let stream = guard.as_mut().ok_or_else(engine_error)?;
         let mut io = DeadlineIo::new(stream, Duration::from_secs(10));
-        let result = (|| {
-            let id = self.next.fetch_add(1, Ordering::SeqCst);
-            if let Some(bytes) = payload {
-                if !match op {
-                    "file.write" => !bytes.is_empty() && bytes.len() <= 128 * 1024,
-                    "clipboard.write" => crate::clipboard_wire::decode(bytes).is_ok()
-                        && !matches!(crate::clipboard_wire::decode(bytes), Ok(crate::clipboard_wire::Content::Empty)),
-                    _ => false,
-                } {
-                    return Err(invalid());
-                }
-                write_frame(
-                    &mut io,
-                    &json!({"v":1,"id":id,"op":op,"binary":true,"args":args}),
-                    bytes,
-                )?;
-            } else {
-                let bytes = serde_json::to_vec(&args).map_err(|_| invalid())?;
-                write_frame(&mut io, &json!({"v":1,"id":id,"op":op}), &bytes)?;
-            }
-            let (metadata, bytes) = read_frame(&mut io)?;
-            if metadata["v"] != 1 || metadata["id"] != id {
-                return Err(invalid());
-            }
-            if metadata["error"] == true {
-                let error: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-                return Ok(Err(ApiError::new(
-                    error["status"].as_u64().unwrap_or(503) as u16,
-                    codes::DESK_ENGINE,
-                    error["message"]
-                        .as_str()
-                        .unwrap_or("desktop operation failed"),
-                )));
-            }
-            Ok(Ok(if metadata["json"] == true {
-                Reply {
-                    value: serde_json::from_slice(&bytes).map_err(|_| invalid())?,
-                    bytes: Vec::new(),
-                }
-            } else {
-                Reply {
-                    value: metadata["value"].clone(),
-                    bytes,
-                }
-            }))
-        })();
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let result = worker::exchange(&mut io, id, op, args, payload);
         match result {
             Ok(result) => result,
             Err(_) => {
@@ -394,6 +344,41 @@ impl UnixTransport {
             }
         }
     }
+}
+
+fn connect_parent(
+    path: &str,
+    parent_pid: u32,
+    uid: u32,
+    gid: Option<u32>,
+    initialize: impl FnOnce() -> io::Result<()>,
+) -> io::Result<UnixStream> {
+    let socket = PathBuf::from(path);
+    if !is_branded_worker_socket(&socket, Path::new(RUN_DIR), env!("PRODUCT_ID")) {
+        return Err(invalid());
+    }
+    let directory = socket.parent().ok_or_else(invalid)?;
+    let parent = fs::symlink_metadata(directory)?;
+    let metadata = fs::symlink_metadata(&socket)?;
+    if parent.uid() != 0
+        || parent.mode() & 0o777 != if uid == 0 { 0o700 } else { 0o710 }
+        || gid.is_some_and(|expected| parent.gid() != expected)
+        || !parent.is_dir()
+        || metadata.uid() != uid
+        || gid.is_some_and(|expected| metadata.gid() != expected)
+        || metadata.mode() & 0o777 != 0o600
+        || !metadata.file_type().is_socket()
+    {
+        return Err(invalid());
+    }
+    let mut stream = UnixStream::connect(&socket)?;
+    verify(&stream, parent_pid, 0)?;
+    let mut handshake = DeadlineIo::new(&mut stream, Duration::from_secs(10));
+    worker::answer_parent(&mut handshake, initialize)?;
+    // worker可在无请求时长期空闲；握手期限不能变成空闲会话期限。
+    stream.set_read_timeout(None)?;
+    stream.set_write_timeout(None)?;
+    Ok(stream)
 }
 
 /// 用户桌面worker入口：普通用户运行，校验root服务父；不创建HTTP listener或读服务凭据。
@@ -406,39 +391,11 @@ pub fn run_worker(path: &str, parent_pid: u32) -> io::Result<()> {
             "desktop worker requires the selected graphical user",
         ));
     }
-    let socket = PathBuf::from(path);
-    if !is_branded_worker_socket(&socket, Path::new(RUN_DIR), env!("PRODUCT_ID")) {
-        return Err(invalid());
-    }
-    let directory = socket.parent().ok_or_else(invalid)?;
-    let parent = fs::symlink_metadata(directory)?;
-    let metadata = fs::symlink_metadata(&socket)?;
-    if parent.uid() != 0
-        || parent.mode() & 0o777 != if uid == 0 { 0o700 } else { 0o710 }
-        || parent.gid() != gid
-        || !parent.is_dir()
-        || metadata.uid() != uid
-        || metadata.gid() != gid
-        || metadata.mode() & 0o777 != 0o600
-        || !metadata.file_type().is_socket()
-    {
-        return Err(invalid());
-    }
-    let mut stream = UnixStream::connect(&socket)?;
-    verify(&stream, parent_pid, 0)?;
-    let mut handshake = DeadlineIo::new(&mut stream, Duration::from_secs(10));
-    let (hello, nonce) = read_frame(&mut handshake)?;
-    if hello != json!({"v":1,"op":"hello"}) || nonce.len() != 32 {
-        return Err(invalid());
-    }
-    write_frame(&mut handshake, &json!({"v":1,"op":"ready"}), &nonce)?;
-    // worker可在无请求时长期空闲；握手期限不能变成空闲会话期限。
-    stream.set_read_timeout(None)?;
-    stream.set_write_timeout(None)?;
+    let mut stream = connect_parent(path, parent_pid, uid, Some(gid), || Ok(()))?;
     // 父退出会关闭socket，EOF沿共享serve路径释放输入、订阅和隐私状态。
     #[cfg(target_os = "macos")]
     if uid == 0 {
-        return crate::desk::engine::worker::serve_login_window(&mut stream);
+        return worker::serve_login_window(&mut stream);
     }
     #[cfg(target_os = "macos")]
     {
@@ -450,7 +407,7 @@ pub fn run_worker(path: &str, parent_pid: u32) -> io::Result<()> {
             watch_macos_screen_grant();
         }
     }
-    crate::desk::engine::worker::serve(&mut stream)
+    worker::serve(&mut stream)
 }
 
 #[cfg(target_os = "macos")]
@@ -501,42 +458,19 @@ pub fn run_privileged_worker(path: &str, parent_pid: u32) -> io::Result<()> {
             "privileged worker requires root",
         ));
     }
-    let uid = std::env::var(format!("{}_ENGINE_HELPER_UID", env!("PRODUCT_ID").replace('-', "_")))
+    let uid = crate::product_env::var("ENGINE_HELPER_UID")
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|uid| *uid != 0)
         .ok_or_else(invalid)?;
-    let gid = std::env::var(format!("{}_ENGINE_HELPER_GID", env!("PRODUCT_ID").replace('-', "_")))
+    let gid = crate::product_env::var("ENGINE_HELPER_GID")
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .ok_or_else(invalid)?;
-    let socket = PathBuf::from(path);
-    if !is_branded_worker_socket(&socket, Path::new(RUN_DIR), env!("PRODUCT_ID")) {
-        return Err(invalid());
-    }
-    let directory = fs::symlink_metadata(socket.parent().ok_or_else(invalid)?)?;
-    let metadata = fs::symlink_metadata(&socket)?;
-    if !directory.is_dir()
-        || directory.uid() != 0
-        || directory.mode() & 0o777 != 0o700
-        || !metadata.file_type().is_socket()
-        || metadata.uid() != 0
-        || metadata.mode() & 0o777 != 0o600
-    {
-        return Err(invalid());
-    }
-    let mut stream = UnixStream::connect(socket)?;
-    verify(&stream, parent_pid, 0)?;
-    let mut handshake = DeadlineIo::new(&mut stream, Duration::from_secs(10));
-    let (hello, nonce) = read_frame(&mut handshake)?;
-    if hello != json!({"v":1,"op":"hello"}) || nonce.len() != 32 {
-        return Err(invalid());
-    }
-    crate::desk::engine::initialize_privileged(uid, gid)
-        .map_err(|error| io::Error::other(error.message))?;
-    write_frame(&mut handshake, &json!({"v":1,"op":"ready"}), &nonce)?;
-    stream.set_read_timeout(None)?;
-    stream.set_write_timeout(None)?;
+    let mut stream = connect_parent(path, parent_pid, 0, None, || {
+        crate::desk::engine::initialize_privileged(uid, gid)
+            .map_err(|error| io::Error::other(error.message))
+    })?;
     let mut byte = [0u8; 1];
     match std::io::Read::read(&mut stream, &mut byte) {
         Ok(0) => Ok(()),
@@ -548,6 +482,8 @@ pub fn run_privileged_worker(path: &str, parent_pid: u32) -> io::Result<()> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use crate::desk::engine::worker::{read_frame, write_frame};
+    use serde_json::json;
     #[test]
     fn worker_socket_fits_macos_and_does_not_cross_brands() {
         let run_dir = Path::new("/private/var/run");

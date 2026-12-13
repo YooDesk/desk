@@ -16,16 +16,22 @@ pub(crate) fn pieces(message: &Message) -> Option<(VideoCodec,&[EncodedVideoFram
 
 pub(crate) fn packet(data: Vec<u8>, key: bool, pts: i64, codec: VideoCodec, display: i32) -> Option<Message> {
     if data.is_empty() || pts<0 {return None;}
-    let mut piece=EncodedVideoFrame::new();piece.data=data;piece.key=key;piece.pts=pts;
-    let mut frames=EncodedVideoFrames::new();frames.frames.push(piece);
-    let mut video=super::VideoFrame::new();video.display=display;
-    match codec {
-        VideoCodec::H264=>video.set_h264s(frames),
-        VideoCodec::Hevc=>video.set_h265s(frames),
-        VideoCodec::Av1=>video.set_av1s(frames),
-        _=>return None,
-    }
-    let mut message=Message::new();message.set_video_frame(video);Some(message)
+    let format = match codec {
+        VideoCodec::H264 => video_frame::Union::H264s,
+        VideoCodec::Hevc => video_frame::Union::H265s,
+        VideoCodec::Av1 => video_frame::Union::Av1s,
+        _ => return None,
+    };
+    Some(single_picture(data, key, pts, display, format))
+}
+
+pub(crate) fn single_picture(data: Vec<u8>, key: bool, pts: i64, display: i32,
+    format: fn(EncodedVideoFrames) -> video_frame::Union) -> Message {
+    let mut frames = EncodedVideoFrames::new();
+    frames.frames.push(EncodedVideoFrame { data, key, pts, ..Default::default() });
+    let mut message = Message::new();
+    message.set_video_frame(super::VideoFrame { display, union: Some(format(frames)), ..Default::default() });
+    message
 }
 
 #[cfg(test)]

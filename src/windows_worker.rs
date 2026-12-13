@@ -1,8 +1,8 @@
 //! SYSTEM 服务与目标 Windows 会话中的 SYSTEM 桌面 worker；此模块不创建网络监听。
 #![allow(unsafe_code)]
 use crate::desk::engine::rpc::{Reply, Transport};
-use crate::json::{codes, ApiError};
-use serde_json::{json, Value};
+use crate::json::ApiError;
+use serde_json::Value;
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -53,18 +53,14 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 fn engine_error() -> ApiError {
-    ApiError::new(503, codes::DESK_ENGINE, "desktop worker connection failed")
+    ApiError::desk_engine("desktop worker connection failed")
 }
 
 /// 安全桌面没有已登录用户的剪贴板。先检查桌面，避免每个 Viewer 的读取
 /// 都在共享 worker 管道内重试 OpenClipboard，拖住输入和视频确认。
 pub(crate) fn require_clipboard_desktop() -> Result<(), ApiError> {
     let unavailable = || {
-        ApiError::new(
-            503,
-            codes::DESK_ENGINE,
-            "clipboard requires an active user desktop",
-        )
+        ApiError::desk_engine("clipboard requires an active user desktop")
     };
     let mut name = [0u16; 128];
     let mut needed = 0;
@@ -237,7 +233,7 @@ impl Write for NonblockingPipe {
     }
 }
 
-use crate::desk::engine::worker::{read_frame, write_frame};
+use crate::desk::engine::worker;
 
 /// 一次 worker 创建所使用的私有管道；仅SYSTEM且拒绝远程连接。
 pub struct PipeEndpoint {
@@ -332,16 +328,7 @@ impl PipeEndpoint {
             watchdog: watchdog.clone(),
         };
         watchdog.start()?;
-        let nonce: [u8; 32] = rand::random();
-        let result = (|| {
-            write_frame(&mut file, &json!({"v":1,"op":"hello"}), &nonce)?;
-            let (hello, echo) = read_frame(&mut file)?;
-            if hello != json!({"v":1,"op":"ready"}) || echo != nonce {
-                return Err(invalid("desktop worker handshake"));
-            }
-            watchdog.check()?;
-            Ok(())
-        })();
+        let result = worker::greet_worker(&mut file).and_then(|()| watchdog.check());
         watchdog.finish();
         result?;
         Ok(Arc::new(PipeTransport {
@@ -376,47 +363,14 @@ impl PipeTransport {
         let mut guard = self.io.lock().unwrap_or_else(|e| e.into_inner());
         let file = guard.as_mut().ok_or_else(engine_error)?;
         self.watchdog.start().map_err(|_| engine_error())?;
-        let result = (|| {
-            let id = self.next.fetch_add(1, Ordering::SeqCst);
-            if let Some(bytes) = payload {
-                if op != "clipboard.write" || crate::clipboard_wire::decode(bytes).is_err()
-                    || matches!(crate::clipboard_wire::decode(bytes), Ok(crate::clipboard_wire::Content::Empty)) {
-                    return Err(invalid("IPC clipboard frame"));
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let result = worker::exchange(file, id, op, args, payload)
+            .and_then(|reply| {
+                if reply.is_ok() {
+                    self.watchdog.check()?;
                 }
-                write_frame(file, &json!({"v":1,"id":id,"op":op,"binary":true,"args":args}), bytes)?;
-            } else {
-                let bytes = serde_json::to_vec(&args).map_err(|_| invalid("IPC request"))?;
-                write_frame(file, &json!({"v":1,"id":id,"op":op}), &bytes)?;
-            }
-            let (metadata, bytes) = read_frame(file)?;
-            if metadata["v"] != 1 || metadata["id"] != id {
-                return Err(invalid("IPC response binding"));
-            }
-            if metadata["error"] == true {
-                let value: Value =
-                    serde_json::from_slice(&bytes).map_err(|_| invalid("IPC error"))?;
-                return Ok(Err(ApiError::new(
-                    value["status"].as_u64().unwrap_or(503) as u16,
-                    codes::DESK_ENGINE,
-                    value["message"]
-                        .as_str()
-                        .unwrap_or("desktop worker operation failed"),
-                )));
-            }
-            let reply = if metadata["json"] == true {
-                Reply {
-                    value: serde_json::from_slice(&bytes).map_err(|_| invalid("IPC value"))?,
-                    bytes: Vec::new(),
-                }
-            } else {
-                Reply {
-                    value: metadata["value"].clone(),
-                    bytes,
-                }
-            };
-            self.watchdog.check()?;
-            Ok(Ok(reply))
-        })();
+                Ok(reply)
+            });
         self.watchdog.finish();
         match result {
             Ok(result) => result,
@@ -464,11 +418,7 @@ pub fn run_worker(pipe: &str, parent_pid: u32) -> io::Result<()> {
             "desktop parent identity mismatch",
         ));
     }
-    let (hello, nonce) = read_frame(&mut file)?;
-    if hello != json!({"v":1,"op":"hello"}) || nonce.len() != 32 {
-        return Err(invalid("desktop worker handshake"));
-    }
-    write_frame(&mut file, &json!({"v":1,"op":"ready"}), &nonce)?;
+    worker::answer_parent(&mut file, || Ok(()))?;
     let parent = unsafe { OpenProcess(SYNCHRONIZE, 0, parent_pid) };
     if parent.is_null() {
         return Err(io::Error::last_os_error());
@@ -491,7 +441,7 @@ pub fn run_worker(pipe: &str, parent_pid: u32) -> io::Result<()> {
             CloseHandle(thread as HANDLE);
         }
     });
-    let result = crate::desk::engine::worker::serve(&mut file);
+    let result = worker::serve(&mut file);
     finished.store(true, Ordering::SeqCst);
     let _ = monitor.join();
     result
@@ -500,6 +450,8 @@ pub fn run_worker(pipe: &str, parent_pid: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desk::engine::worker::{read_frame, write_frame};
+    use serde_json::json;
     fn client(name: &str) -> File {
         let handle = unsafe {
             CreateFileW(

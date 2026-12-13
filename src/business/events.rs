@@ -12,7 +12,6 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 
 use super::model::{SessionInfo, SessionState, SessionStateKind, TargetAuthentication};
-use crate::json::codes;
 
 /// 单订阅者事件通道容量。
 ///
@@ -149,7 +148,7 @@ pub fn initial_snapshot(
 ) -> Result<(SessionInfo, u64), crate::json::ApiError> {
     let snapshot = source
         .snapshot()
-        .ok_or_else(|| crate::json::ApiError::new(404, codes::NOT_FOUND, "session not found"))?;
+        .ok_or_else(|| crate::json::ApiError::not_found("session not found"))?;
     let revision = source
         .state()
         .map(|(_, revision, _, _)| revision)

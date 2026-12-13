@@ -19,7 +19,7 @@ impl RequestSlot {
                 (active < limit).then(|| active + 1)
             })
             .map(|_| Self(counter))
-            .map_err(|_| ApiError::new(429, codes::CAPACITY_EXCEEDED, message).retryable(true))
+            .map_err(|_| ApiError::capacity_exceeded(message).retryable(true))
     }
 }
 impl Drop for RequestSlot {
@@ -29,6 +29,7 @@ impl Drop for RequestSlot {
 }
 
 /// 原始媒体与小型元数据分开发送，避免 JSON/base64 放大。
+#[derive(Default)]
 pub struct Reply {
     /// 响应元数据。
     pub value: Value,
@@ -66,14 +67,23 @@ fn state() -> &'static Mutex<State> {
     STATE.get_or_init(Default::default)
 }
 
+fn lock_state() -> std::sync::MutexGuard<'static, State> {
+    state().lock().unwrap_or_else(|error| error.into_inner())
+}
+
 /// 安装/撤销某代 worker。None 是明确不可用，绝不在服务父进程初始化引擎。
 pub fn set_transport(transport: Option<Arc<dyn Transport>>) {
-    let mut state = state().lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = lock_state();
     state.enabled = true;
+    replace_transport(state, transport);
+}
+
+fn replace_transport(mut state: std::sync::MutexGuard<'_, State>, transport: Option<Arc<dyn Transport>>) {
     state.generation = state.generation.wrapping_add(1);
     let old = std::mem::replace(&mut state.transport, transport);
     state.connections.clear();
-    state.video_poll_v3=false;state.video_reference_policy=false;
+    state.video_poll_v3 = false;
+    state.video_reference_policy = false;
     drop(state);
     if let Some(old) = old {
         old.close();
@@ -82,23 +92,17 @@ pub fn set_transport(transport: Option<Arc<dyn Transport>>) {
 
 /// 当前进程是否已进入服务代理模式。
 pub fn enabled() -> bool {
-    state().lock().unwrap_or_else(|e| e.into_inner()).enabled
+    lock_state().enabled
 }
 /// worker即使仍存活，已损坏的IPC也必须由宿主回收并重建。
 pub fn worker_healthy() -> bool {
-    state()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    lock_state()
         .transport
         .as_ref()
         .is_some_and(|transport| transport.healthy())
 }
 fn unavailable() -> ApiError {
-    ApiError::new(
-        503,
-        codes::DESK_ENGINE,
-        "desktop worker unavailable or replaced",
-    )
+    ApiError::desk_engine("desktop worker unavailable or replaced")
 }
 
 /// 非服务进程返回 None；服务请求成功后再次核验代次，拒绝迟到结果。
@@ -115,7 +119,7 @@ pub(super) fn configure_video_policy(mode:u32)->Option<Result<Reply,ApiError>> {
     configure_video_policy_expected(None,mode)
 }
 fn configure_video_policy_expected(expected:Option<u64>,mode:u32)->Option<Result<Reply,ApiError>> {
-    let guard=state().lock().unwrap_or_else(|e|e.into_inner());
+    let guard=lock_state();
     if !guard.enabled {return None;}
     if mode>1 {return Some(Err(unavailable()));}
     let generation=guard.generation;
@@ -133,7 +137,7 @@ fn configure_video_policy_expected(expected:Option<u64>,mode:u32)->Option<Result
 /// generation. Replacement at either boundary fails without replay or fallback.
 pub(super) fn subscribe_video_policy(mode:u32,op:&str,args:Value)->Option<Result<Reply,ApiError>> {
     let _transaction=VIDEO_POLICY_TRANSACTION.lock().unwrap_or_else(|e|e.into_inner());
-    let guard=state().lock().unwrap_or_else(|e|e.into_inner());
+    let guard=lock_state();
     if !guard.enabled {return None;}
     if !matches!(op,"subscribe"|"subscribe_v2") {return Some(Err(unavailable()));}
     let generation=guard.generation;
@@ -145,24 +149,29 @@ pub(super) fn subscribe_video_policy(mode:u32,op:&str,args:Value)->Option<Result
     }
 }
 
-pub(super) enum VideoPollReply { V2(Reply), V3 {reply:Reply,generation:u64} }
-
-pub(super) fn poll_video(conn:i32)->Option<Result<VideoPollReply,ApiError>> {
-    let guard=state().lock().unwrap_or_else(|e|e.into_inner());
-    if !guard.enabled {return None;}
-    let generation=guard.generation;let v3=guard.video_poll_v3;
+pub(super) fn poll_video(conn: i32) -> Option<Result<Option<VideoPacket>, ApiError>> {
+    let guard = lock_state();
+    if !guard.enabled { return None; }
+    let generation = guard.generation;
+    let (version, op) = if guard.video_poll_v3 {
+        (PollVersion::V3, "poll_v3")
+    } else {
+        (PollVersion::V2, "poll_v2")
+    };
     drop(guard);
-    call_expected(Some(generation),if v3 {"poll_v3"}else{"poll_v2"},serde_json::json!({"conn":conn}))
-        .map(|result|result.map(|reply|if v3 {VideoPollReply::V3 {reply,generation}}else{VideoPollReply::V2(reply)}))
+    let result = call_expected(Some(generation), op, json!({"conn":conn}))?;
+    Some(result.and_then(|reply| version.decode(reply).inspect_err(|_| {
+        if version == PollVersion::V3 { invalidate_video_reply(generation); }
+    })))
 }
 
-pub(super) fn invalidate_video_reply(generation:u64) {
-    let mut guard=state().lock().unwrap_or_else(|e|e.into_inner());
-    if guard.generation!=generation {return;}
-    guard.generation=guard.generation.wrapping_add(1);guard.video_poll_v3=false;guard.video_reference_policy=false;guard.connections.clear();
-    let old=guard.transport.take();drop(guard);
-    if let Some(old)=old {old.close();}
+fn invalidate_video_reply(generation: u64) {
+    let guard = lock_state();
+    if guard.generation == generation {
+        replace_transport(guard, None);
+    }
 }
+
 fn call_expected(expected: Option<u64>, op: &str, args: Value) -> Option<Result<Reply, ApiError>> {
     call_expected_payload(expected, op, args, None)
 }
@@ -172,7 +181,7 @@ fn call_expected_payload(
     args: Value,
     bytes: Option<&[u8]>,
 ) -> Option<Result<Reply, ApiError>> {
-    let guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    let guard = lock_state();
     if !guard.enabled {
         return None;
     }
@@ -184,13 +193,11 @@ fn call_expected_payload(
         Some(t) => t,
         None => return Some(Err(unavailable())),
     };
-    if let Some(conn) = args.get("conn").and_then(Value::as_i64) {
-        if conn != 0
-            && !matches!(op,"subscribe" | "subscribe_v2")
-            && guard.connections.get(&(conn as i32)) != Some(&generation)
-        {
-            return Some(Err(unavailable()));
-        }
+    let conn = args.get("conn").and_then(Value::as_i64).unwrap_or(0);
+    if conn != 0 && !matches!(op, "subscribe" | "subscribe_v2")
+        && guard.connections.get(&(conn as i32)) != Some(&generation)
+    {
+        return Some(Err(unavailable()));
     }
     drop(guard);
     // 采集轮询可稍后再读；不能占用输入、解码确认和资源回收的名额。
@@ -204,54 +211,42 @@ fn call_expected_payload(
         Err(err) => return Some(Err(err)),
     };
     let result = match bytes {
-        Some(bytes) => transport.request_binary(op, args.clone(), bytes),
-        None => transport.request(op, args.clone()),
+        Some(bytes) => transport.request_binary(op, args, bytes),
+        None => transport.request(op, args),
     };
-    let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock_state();
     if guard.generation != generation {
         return Some(Err(unavailable()));
     }
-    if op=="capabilities" {
-        if let Ok(reply)=&result {
-            let negotiated=if reply.bytes.is_empty() {
-                super::video_poll::supports_v3(&reply.value).and_then(|poll|
-                    super::video_poll::supports_feature(&reply.value,super::video_policy::FEATURE)
-                        .map(|policy|(poll,policy)))
-            }else{Err(unavailable())};
-            match negotiated {
-                Ok((poll,policy))=>{guard.video_poll_v3=poll;guard.video_reference_policy=policy;},
-                Err(_)=>{
-                    guard.video_poll_v3=false;guard.video_reference_policy=false;guard.generation=guard.generation.wrapping_add(1);
-                    guard.connections.clear();let old=guard.transport.take();drop(guard);
-                    if let Some(old)=old {old.close();}
-                    return Some(Err(unavailable()));
-                }
-            }
+    let Ok(reply) = &result else { return Some(result) };
+    match op {
+        "capabilities" => {
+            let negotiated = super::video_poll::features(&reply.value);
+            let Some(features) = negotiated.ok().filter(|_| reply.bytes.is_empty()) else {
+                replace_transport(guard, None);
+                return Some(Err(unavailable()));
+            };
+            guard.video_poll_v3 = features.contains(super::video_poll::FEATURE);
+            guard.video_reference_policy = features.contains(super::video_policy::FEATURE);
         }
-    }
-    if op=="video_policy_v1" && result.as_ref().is_ok_and(|reply|!super::video_policy::valid_reply(reply)) {
-        drop(guard);invalidate_video_reply(generation);return Some(Err(unavailable()));
-    }
-    if result.is_ok() {
-        if matches!(op,"subscribe" | "subscribe_v2") {
-            guard
-                .connections
-                .insert(args["conn"].as_i64().unwrap_or(0) as i32, generation);
+        "video_policy_v1" if !super::video_policy::valid_reply(reply) => {
+            replace_transport(guard, None);
+            return Some(Err(unavailable()));
         }
-        if op == "unsubscribe_conn" {
-            guard
-                .connections
-                .remove(&(args["conn"].as_i64().unwrap_or(0) as i32));
+        "subscribe" | "subscribe_v2" => {
+            guard.connections.insert(conn as i32, generation);
         }
-        if op == "unsubscribe" {
-            guard.connections.clear();
+        "unsubscribe_conn" => {
+            guard.connections.remove(&(conn as i32));
         }
+        "unsubscribe" => guard.connections.clear(),
+        _ => {}
     }
     Some(result)
 }
 
 fn generation() -> u64 {
-    state().lock().unwrap_or_else(|e| e.into_inner()).generation
+    lock_state().generation
 }
 fn call_generation(expected: u64, op: &str, args: Value) -> Result<Reply, ApiError> {
     call_expected(Some(expected), op, args).ok_or_else(unavailable)?
@@ -344,12 +339,8 @@ pub(crate) fn write_file_block(
     offset: u64,
     bytes: &[u8],
 ) -> Result<(), ApiError> {
-    if bytes.is_empty() || bytes.len() > 128 * 1024 {
-        return Err(ApiError::new(
-            400,
-            codes::INVALID_REQUEST,
-            "invalid upload block",
-        ));
+    if bytes.is_empty() || bytes.len() > crate::desk::FILE_BLOCK_BYTES {
+        return Err(ApiError::invalid_request("invalid upload block"));
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     return unix_file_operation(
@@ -379,17 +370,9 @@ pub(crate) fn write_file_block_native(
     let status = unsafe { yd_engine_file_write(conn, id, offset, bytes.as_ptr(), bytes.len()) };
     match status {
         0 => Ok(()),
-        -400 => Err(ApiError::new(
-            400,
-            codes::INVALID_REQUEST,
-            "invalid upload block",
-        )),
-        -404 => Err(ApiError::new(404, codes::NOT_FOUND, "transfer not found")),
-        -409 => Err(ApiError::new(
-            409,
-            codes::STATE_CONFLICT,
-            "upload offset mismatch",
-        )),
+        -400 => Err(ApiError::invalid_request("invalid upload block")),
+        -404 => Err(ApiError::not_found("transfer not found")),
+        -409 => Err(ApiError::state_conflict("upload offset mismatch")),
         _ => Err(unavailable()),
     }
 }
@@ -411,7 +394,7 @@ pub(crate) fn read_file_block(
                 )
                 .ok_or_else(unavailable)??;
                 let done = reply.value["done"].as_bool().ok_or_else(unavailable)?;
-                if reply.bytes.len() > 128 * 1024 || (reply.bytes.is_empty() && !done) {
+                if reply.bytes.len() > crate::desk::FILE_BLOCK_BYTES || (reply.bytes.is_empty() && !done) {
                     return Err(unavailable());
                 }
                 Ok((reply.bytes, done))
@@ -436,15 +419,15 @@ pub(crate) fn read_file_block_native(
     id: i32,
     offset: u64,
 ) -> Result<(Vec<u8>, bool), ApiError> {
-    let mut bytes = vec![0; 128 * 1024];
+    let mut bytes = vec![0; crate::desk::FILE_BLOCK_BYTES];
     let mut done = 0;
     let count = unsafe {
         yd_engine_file_read(conn, id, offset, bytes.as_mut_ptr(), bytes.len(), &mut done)
     };
     match count {
-        -400 => return Err(ApiError::new(400, codes::INVALID_REQUEST, "invalid download block")),
-        -404 => return Err(ApiError::new(404, codes::NOT_FOUND, "transfer not found")),
-        -409 => return Err(ApiError::new(409, codes::STATE_CONFLICT, "download offset mismatch")),
+        -400 => return Err(ApiError::invalid_request("invalid download block")),
+        -404 => return Err(ApiError::not_found("transfer not found")),
+        -409 => return Err(ApiError::state_conflict("download offset mismatch")),
         _ => (),
     }
     if count < 0 || count as usize > bytes.len() || (count == 0 && done == 0) {
@@ -490,7 +473,7 @@ fn files_operation<T>(
     operation: impl FnOnce() -> Result<T, ApiError>,
     cleanup: impl FnOnce(),
 ) -> Result<T, ApiError> {
-    let guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    let guard = lock_state();
     if !guard.enabled || guard.connections.get(&conn) != Some(&guard.generation) {
         return Err(unavailable());
     }
@@ -499,7 +482,7 @@ fn files_operation<T>(
     // Windows 文件在服务进程执行，不占用 worker 管道，也不与该管道共享名额。
     let _slot = RequestSlot::acquire(&FILE_REQUESTS, 8, "desktop file request limit")?;
     let result = operation();
-    let guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    let guard = lock_state();
     let current =
         guard.generation == generation && guard.connections.get(&conn) == Some(&generation);
     drop(guard);
@@ -513,28 +496,17 @@ fn files_operation<T>(
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn files_native(conn: i32, value: &Value) -> Result<Value, ApiError> {
     let input = serde_json::to_vec(value).map_err(|_| unavailable())?;
-    if input.len() > 24 << 20 {
+    if input.len() > ENDPOINT_BYTES {
         return Err(ApiError::new(
             413,
             codes::INVALID_REQUEST,
             "file request too large",
         ));
     }
-    let mut bytes = vec![0; 24 << 20];
-    let count = unsafe {
-        yd_engine_file_endpoint(
-            conn,
-            input.as_ptr(),
-            input.len(),
-            bytes.as_mut_ptr(),
-            bytes.len(),
-        )
-    };
-    if count <= 0 || count as usize > bytes.len() {
-        return Err(unavailable());
-    }
-    let envelope: Value =
-        serde_json::from_slice(&bytes[..count as usize]).map_err(|_| unavailable())?;
+    let bytes = endpoint_output(|output| unsafe {
+        yd_engine_file_endpoint(conn, input.as_ptr(), input.len(), output.as_mut_ptr(), output.len())
+    }).ok_or_else(unavailable)?;
+    let envelope = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
     super::decode_endpoint(envelope)
 }
 
@@ -664,17 +636,22 @@ mod tests {
         let make=|declaration,mode|Arc::new(Peer {declaration,mode,ops:Mutex::new(Vec::new()),
             closed:AtomicUsize::new(0),replace_on_caps:Mutex::new(None)});
         let declaration=serde_json::json!({"v":1,"features":[super::super::video_poll::FEATURE]});
+        let expect_empty_poll = |peer: &Peer, expected: &str| {
+            let before = peer.ops.lock().unwrap().len();
+            assert!(poll_video(81).unwrap().unwrap().is_none());
+            assert_eq!(&peer.ops.lock().unwrap()[before..], &[expected]);
+        };
         let legacy=make(None,0);set_transport(Some(legacy.clone()));
         call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
         call("capabilities",serde_json::json!({})).unwrap().unwrap();
-        assert!(matches!(poll_video(81).unwrap().unwrap(),VideoPollReply::V2(_)));
+        expect_empty_poll(&legacy, "poll_v2");
         assert!(!legacy.ops.lock().unwrap().iter().any(|op|op=="poll_v3"));
 
         let modern=make(Some(declaration.clone()),0);set_transport(Some(modern.clone()));
         call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
-        assert!(matches!(poll_video(81).unwrap().unwrap(),VideoPollReply::V2(_)),"no speculative v3 before declaration");
+        expect_empty_poll(&modern, "poll_v2");
         call("capabilities",serde_json::json!({})).unwrap().unwrap();
-        assert!(matches!(poll_video(81).unwrap().unwrap(),VideoPollReply::V3 {..}));
+        expect_empty_poll(&modern, "poll_v3");
         let before=modern.ops.lock().unwrap().len();assert!(poll_video(82).unwrap().is_err());
         assert_eq!(modern.ops.lock().unwrap().len(),before,"unowned connection must not reach worker");
         MEDIA_POLLS.store(8,Ordering::SeqCst);assert!(poll_video(81).unwrap().is_err());
@@ -683,7 +660,7 @@ mod tests {
         let old_generation=generation();let downgraded=make(None,0);set_transport(Some(downgraded.clone()));
         invalidate_video_reply(old_generation);assert_eq!(downgraded.closed.load(Ordering::SeqCst),0);
         call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
-        assert!(matches!(poll_video(81).unwrap().unwrap(),VideoPollReply::V2(_)),"replacement clears declaration");
+        expect_empty_poll(&downgraded, "poll_v2");
 
         let valid=make(Some(declaration.clone()),3);set_transport(Some(valid));
         call("capabilities",serde_json::json!({})).unwrap().unwrap();
@@ -710,7 +687,7 @@ mod tests {
         *late.replace_on_caps.lock().unwrap()=Some(replacement.clone());set_transport(Some(late));
         assert!(call("capabilities",serde_json::json!({})).unwrap().is_err());
         call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
-        assert!(matches!(poll_video(81).unwrap().unwrap(),VideoPollReply::V2(_)));
+        expect_empty_poll(&replacement, "poll_v2");
 
         let bad=make(Some(serde_json::json!({"v":1,"features":[super::super::video_poll::FEATURE],"extra":1})),0);
         set_transport(Some(bad.clone()));call("subscribe",serde_json::json!({"conn":81})).unwrap().unwrap();
@@ -754,7 +731,12 @@ mod tests {
         let count=transport.calls.lock().unwrap().len();
         assert!(engine.video_codecs_v2(82,decoding).is_err());
         assert_eq!(transport.calls.lock().unwrap().len(),count);
+        engine.replay_keyframe(81).unwrap();
+        engine.replay_cursor(81).unwrap();
         engine.unsubscribe_conn(81).unwrap();
+        assert!(engine_command("replay_cursor", json!({"conn":81}), || {
+            panic!("a rejected worker command must not run locally")
+        }).is_err());
         assert!(engine.video_codecs_v2(81,decoding).is_err());
         engine.subscribe_v2(0,83,crate::desk::encode::EncoderSettings::default(),decoding).unwrap();
         let replacement=Arc::new(CodecTransport {calls:Mutex::new(Vec::new())});
