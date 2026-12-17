@@ -47,7 +47,25 @@ png = "0.17"
 rustdesk = { path = "../artifacts/rustdesk-engine-src", default-features = false, features = ["hwcodec", "headless", "linux-pkg-config", "drm"] }
 
 [profile.release]
+opt-level = "s"
 debug = false
+lto = "thin"
+codegen-units = 1
+
+[profile.release.package.desk-engine]
+opt-level = 3
+
+[profile.release.package.rustdesk]
+opt-level = 3
+
+[profile.release.package.scrap]
+opt-level = 3
+
+[profile.release.package.hwcodec]
+opt-level = 3
+
+[profile.release.package.hbb_common]
+opt-level = 3
 
 [build-dependencies]
 serde_json = "1"

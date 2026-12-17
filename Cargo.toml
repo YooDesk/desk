@@ -5,6 +5,13 @@ edition = "2021"
 license = "AGPL-3.0-only"
 description = "Desk native plugin"
 
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+
+[profile.release.package.openh264-sys2]
+opt-level = 3
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 name = "desk_plugin"
