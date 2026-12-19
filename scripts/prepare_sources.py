@@ -31,7 +31,14 @@ def checkout(name, target, modules=()):
     if revision != entry["commit"]:
         raise RuntimeError(f"{name}: expected {entry['commit']}, got {revision}; refusing to replace checkout")
     for module in modules:
-        subprocess.run(["git", "-C", str(target), "submodule", "update", "--init", "--depth", "1", "--", module], check=True)
+        update = ["git", "-C", str(target), "submodule", "update", "--init", "--depth", "1", "--", module]
+        for delay in (5, 15, None):
+            result = subprocess.run(update)
+            if result.returncode == 0:
+                break
+            if delay is None:
+                result.check_returncode()
+            time.sleep(delay)
 
 
 def main():

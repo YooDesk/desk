@@ -307,6 +307,9 @@ jobs:
           "$VCPKG_ROOT/vcpkg" install --triplet '${{ matrix.triplet }}' --host-triplet '${{ matrix.triplet }}' \
             --x-manifest-root=artifacts/rustdesk-engine-src --x-install-root="$VCPKG_INSTALLED_ROOT"
           python3 scripts/check_video_native.py "$VCPKG_INSTALLED_ROOT/${{ matrix.triplet }}/lib/libavcodec.a" '${{ matrix.platform }}'
+          runtime="$(xcrun clang -print-resource-dir)/lib/darwin/libclang_rt.osx.a"
+          test -f "$runtime"
+          export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=$runtime"
           python3 scripts/build_engine.py --test-video
           export DESK_ENGINE_LIB_DIR="$PWD/desk-engine/target/${{ matrix.target }}/release"
           cargo build --locked --release --lib --target '${{ matrix.target }}'

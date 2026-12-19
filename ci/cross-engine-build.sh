@@ -273,6 +273,9 @@ EOF
     export RUSTC_BOOTSTRAP=1
     # The engine workspace builds std from source too: no prebuilt mips64 std.
     export DESK_ENGINE_CARGO_ARGS="-Z build-std=std,panic_abort"
+    export CARGO_PROFILE_RELEASE_LTO=false
+    export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+    export CARGO_PROFILE_RELEASE_OPT_LEVEL=3
     build_args=(-Z build-std=std,panic_abort)
     ;;
 esac

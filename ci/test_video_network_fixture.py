@@ -80,10 +80,15 @@ class NetworkFixtureTests(unittest.TestCase):
         fixture = Fixture(server.getsockname(), [{'seconds': 20, 'mbps': 5, 'delay_ms': 0}]).start()
         try:
             with socket.create_connection(fixture.address, timeout=10) as client:
-                started = time.monotonic()
                 received = bytearray()
+                while len(received) < 65536:
+                    chunk = client.recv(65536 - len(received))
+                    self.assertTrue(chunk)
+                    received.extend(chunk)
+                warmup = len(received)
+                started = time.monotonic()
                 while data := client.recv(65536): received.extend(data)
-                rate = len(received) * 8 / (time.monotonic() - started) / 1_000_000
+                rate = (len(received) - warmup) * 8 / (time.monotonic() - started) / 1_000_000
             self.assertEqual(received, payload)
             self.assertGreaterEqual(rate, 4.5, 'coarse scheduler waits must not turn a 5-Mbps link into 2 Mbps')
             self.assertLessEqual(rate, 5.5)
