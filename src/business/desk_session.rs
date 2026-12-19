@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::broadcast;
 
@@ -102,6 +102,47 @@ struct Owner {
     principal_id: String,
 }
 
+struct InputDeadline {
+    timeout: Duration,
+    last_input: Mutex<Option<Instant>>,
+}
+
+impl InputDeadline {
+    fn expired(&self) -> bool {
+        lock_recover(&self.last_input).is_some_and(|last| last.elapsed() >= self.timeout)
+    }
+
+    fn record_success(&self) {
+        let mut last = lock_recover(&self.last_input);
+        if last.is_some_and(|value| value.elapsed() < self.timeout) {
+            *last = Some(Instant::now());
+        }
+    }
+}
+
+struct InputLease {
+    deadline: Arc<InputDeadline>,
+    access_session_id: u64,
+    expires_at: SystemTime,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum InputOwner {
+    Connector(String),
+    Local(u64),
+}
+
+fn input_timeout() -> Result<Option<Duration>, ApiError> {
+    let Some(raw) = crate::product_env::var_os("DESK_IDLE_SECONDS") else {
+        return Ok(None);
+    };
+    match raw.to_str().and_then(|value| value.parse::<u64>().ok()) {
+        Some(0) => Ok(None),
+        Some(seconds @ 1..=86400) => Ok(Some(Duration::from_secs(seconds))),
+        _ => Err(ApiError::forbidden("invalid desktop idle policy")),
+    }
+}
+
 /// 会话运行数据。
 #[derive(Debug)]
 struct Runtime {
@@ -111,6 +152,7 @@ struct Runtime {
     target_authentication: TargetAuthentication,
     closed_reason: Option<String>,
     stream_generation: u64,
+    audit_start: Option<(SystemTime, Instant)>,
 }
 
 impl Runtime {
@@ -122,6 +164,7 @@ impl Runtime {
             target_authentication: TargetAuthentication::Unknown,
             closed_reason: None,
             stream_generation: 0,
+            audit_start: None,
         }
     }
 
@@ -135,6 +178,7 @@ impl Runtime {
 
 /// desk 会话。
 pub struct DeskSession {
+    audit: Option<Arc<super::intranet_audit::AuditQueue>>,
     id: uuid::Uuid,
     owner: Owner,
     url_base: UrlBase,
@@ -165,6 +209,7 @@ pub struct DeskSession {
     worker_done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     created_at: SystemTime,
     access_expires_at: Mutex<SystemTime>,
+    input_deadline: Option<Arc<InputDeadline>>,
     /// 创建时固定的后端能力；会话存续期间不变。
     capabilities: crate::desk::DeskCapabilities,
     /// 剪贴板访问；`None` 表示后端不支持。
@@ -344,6 +389,10 @@ impl DeskSession {
         if self.stop.load(Ordering::SeqCst) {
             return false;
         }
+        if self.input_deadline.as_ref().is_some_and(|deadline| deadline.expired()) {
+            self.close("input_idle_timeout");
+            return false;
+        }
         if SystemTime::now() >= *lock_recover(&self.access_expires_at) {
             tracing::info!(session = %self.id, "访问到期，结束 desk 会话");
             self.close("access_expired");
@@ -370,6 +419,7 @@ impl DeskSession {
     /// 扩展操作只允许访问存续且未到期的会话。
     fn require_active_endpoint(&self) -> Result<(), ApiError> {
         if self.stop.load(Ordering::SeqCst)
+            || self.input_deadline.as_ref().is_some_and(|deadline| deadline.expired())
             || SystemTime::now() >= *lock_recover(&self.access_expires_at)
         {
             return Err(ApiError::state_conflict("session is closed or expired"));
@@ -581,6 +631,13 @@ impl DeskSession {
         runtime.stream_generation = runtime.stream_generation.checked_add(1)
             .ok_or_else(|| ApiError::state_conflict("stream generation exhausted"))?;
         let receiver = self.frames.subscribe();
+        if runtime.stream_generation == 1 {
+            if let Some(audit) = &self.audit {
+                let started = SystemTime::now();
+                runtime.audit_start = Some((started, Instant::now()));
+                audit.record(&self.owner.principal_id, self.id, started, None);
+            }
+        }
         if exclusive { self.exclusive_video.store(true,Ordering::Release); }
         // 与最后订阅者退出后的关闭判断共用runtime锁，避免检查后新订阅被误关。
         drop(runtime);
@@ -642,10 +699,12 @@ impl DeskSession {
         drop(runtime);
         let mut guard = lock_recover(&self.input);
         self.require_active_endpoint()?;
-        match guard.as_mut() {
-            Some(sink) => send(sink.as_mut()),
-            None => Err(ApiError::state_conflict("input not available")),
+        let sink = guard.as_mut().ok_or_else(|| ApiError::state_conflict("input not available"))?;
+        send(sink.as_mut())?;
+        if let Some(deadline) = &self.input_deadline {
+            deadline.record_success();
         }
+        Ok(())
     }
 
     /// 空闲续期后同步访问截止时间。
@@ -708,6 +767,12 @@ impl DeskSession {
     }
 
     fn finish_close(&self, revision: u64, reason: &str) {
+        if let Some(audit) = &self.audit {
+            let start = lock_recover(&self.runtime).audit_start.take();
+            if let Some((started, clock)) = start {
+                audit.record(&self.owner.principal_id, self.id, started + clock.elapsed(), Some(reason));
+            }
+        }
         // 释放输入：先抬起所有按下的键/按钮，避免目标机卡住。
         if let Some(mut sink) = lock_recover(&self.input).take() {
             sink.release_all();
@@ -732,6 +797,9 @@ impl DeskSession {
     }
 
     fn publish_stream_ready(&self) {
+        if let Some(deadline) = &self.input_deadline {
+            lock_recover(&deadline.last_input).get_or_insert_with(Instant::now);
+        }
         self.publish_state(SessionStateKind::TransportReady, true);
         self.publish_state(SessionStateKind::Active, true);
     }
@@ -785,9 +853,14 @@ impl DeskSession {
 
 /// desk 会话管理器。
 pub struct DeskSessionManager {
+    pub(crate) audit: Arc<super::intranet_audit::AuditQueue>,
+    managed: AtomicBool,
     backend: Arc<dyn Backend>,
     clock: Arc<dyn Clock>,
     sessions: Mutex<HashMap<uuid::Uuid, Arc<DeskSession>>>,
+    input_leases: Mutex<HashMap<InputOwner, InputLease>>,
+    input_timeout: Result<Option<Duration>, ApiError>,
+    managed_idle: std::sync::atomic::AtomicU64,
     chats: Mutex<HashMap<String, Arc<super::chat::ChatRoom>>>,
     max_sessions: usize,
     product_id: String,
@@ -825,11 +898,60 @@ impl DeskSessionManager {
             backend,
             clock: Arc::new(crate::access::SystemClock),
             sessions: Mutex::new(HashMap::new()),
+            audit: Arc::default(),
+            managed: AtomicBool::new(false),
+            input_leases: Mutex::new(HashMap::new()),
+            input_timeout: input_timeout(),
+            managed_idle: std::sync::atomic::AtomicU64::new(0),
             chats: Mutex::new(HashMap::new()),
             max_sessions: max_sessions.max(1),
             product_id: product_id.to_string(),
             encoder_settings,
         }
+    }
+
+    pub(crate) fn set_managed_idle(&self, seconds: u64) -> Result<(), ApiError> {
+        if seconds > 86400 {
+            return Err(ApiError::invalid_request("invalid desktop idle timeout"));
+        }
+        self.managed_idle.store(seconds, Ordering::Release);
+        self.managed.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn input_deadline(&self, context: &AccessContext) -> Result<Option<Arc<InputDeadline>>, ApiError> {
+        let now = self.clock.now();
+        let mut leases = lock_recover(&self.input_leases);
+        let key = match context.principal.principal_id.strip_prefix("connector:") {
+            Some(remote) => InputOwner::Connector(remote.to_owned()),
+            None => InputOwner::Local(context.session_id),
+        };
+        if let Some(lease) = leases.get_mut(&key) {
+            lease.access_session_id = context.session_id;
+            lease.expires_at = lease.expires_at.max(context.expires_at);
+            if lease.deadline.expired() {
+                return Err(ApiError::forbidden("input_idle_timeout"));
+            }
+            return Ok(Some(lease.deadline.clone()));
+        }
+        let timeout = match self.managed_idle.load(Ordering::Acquire) {
+            seconds @ 1.. if matches!(&key, InputOwner::Connector(_)) => Duration::from_secs(seconds),
+            _ => match self.input_timeout.clone()? {
+                Some(value) => value,
+                None => return Ok(None),
+            },
+        };
+        leases.retain(|_, lease| lease.expires_at > now || Arc::strong_count(&lease.deadline) > 1);
+        if leases.len() >= 4096 {
+            return Err(ApiError::forbidden("desktop idle tracking capacity reached"));
+        }
+        let deadline = Arc::new(InputDeadline { timeout, last_input: Mutex::new(None) });
+        leases.insert(key, InputLease {
+            deadline: deadline.clone(),
+            access_session_id: context.session_id,
+            expires_at: context.expires_at,
+        });
+        Ok(Some(deadline))
     }
 
     /// 聊天按访问会话隔离，并在业务重连时保留；过期房间不无限积累。
@@ -919,6 +1041,7 @@ impl DeskSessionManager {
         if !native_video && options.video_codecs.as_ref().is_some_and(|codecs| !codecs.contains(&VideoCodec::H264)) {
             return Err(ApiError::new(400,codes::UNSUPPORTED_FEATURE,"backend requires H264 decoding"));
         }
+        let input_deadline = self.input_deadline(context)?;
         let display = match &options.display_id {
             None => 0u32,
             Some(value) => value
@@ -957,6 +1080,7 @@ impl DeskSessionManager {
         let (audio_tx, _) = broadcast::channel(32);
 
         let session = Arc::new(DeskSession {
+            audit: self.managed.load(Ordering::Acquire).then(|| self.audit.clone()),
             id,
             owner: Owner {
                 access_session_id: context.session_id,
@@ -985,6 +1109,7 @@ impl DeskSessionManager {
             worker_done: Mutex::new(Some(done_rx)),
             created_at: self.clock.now(),
             access_expires_at: Mutex::new(context.expires_at),
+            input_deadline,
             capabilities,
             clipboard: Mutex::new(clipboard),
             last_clipboard: Mutex::new(None),
@@ -1240,6 +1365,9 @@ impl DeskSessionManager {
         expires_at: SystemTime,
         lease_version: u64,
     ) {
+        if let Some(lease) = lock_recover(&self.input_leases).values_mut().find(|lease| lease.access_session_id == access_session_id) {
+            lease.expires_at = lease.expires_at.max(expires_at);
+        }
         for room in lock_recover(&self.chats).values() {
             room.renew_member(access_session_id, expires_at);
         }
@@ -1843,6 +1971,115 @@ pub(crate) mod tests {
             .unwrap_err();
         // 目标校验先于后端能力，`local` 才继续到采集。
         assert_eq!(err.code, codes::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn managed_stream_audit_tracks_first_subscription_and_terminal_close() {
+        let (manager, mut owner) = test_manager(2, false);
+        manager.set_managed_idle(0).unwrap();
+        owner.principal.principal_id = "connector:fixture-session".into();
+        let session = joined_session(&manager, &owner).await;
+        assert!(manager.audit.next(None)["pending"].is_null());
+        *lock_recover(&session.runtime) = Runtime::new();
+        session.closed.send_replace(false);
+        session.stop.store(false, Ordering::SeqCst);
+        session.publish_stream_ready();
+        assert!(manager.audit.next(None)["pending"].is_null());
+        let _first = session.subscribe_frames().unwrap();
+        let _second = session.subscribe_frames().unwrap();
+        let start = manager.audit.next(None);
+        assert_eq!(start["pending"]["event"]["kind"], "start");
+        assert!(!start.to_string().contains("fixture-session"));
+        lock_recover(&session.runtime).audit_start.as_mut().unwrap().1 -= Duration::from_secs(60);
+        session.close("input_idle_timeout");
+        session.close("client_closed");
+        assert_eq!(manager.audit.next(Some("wrong")), start);
+        let end = manager.audit.next(start["pending"]["id"].as_str());
+        assert_eq!(end["pending"]["event"]["kind"], "end");
+        let started = start["pending"]["event"]["timestamp_ms"].as_u64().unwrap();
+        let ended = end["pending"]["event"]["timestamp_ms"].as_u64().unwrap();
+        assert!(ended >= started + 60_000);
+        assert_eq!(end["pending"]["event"]["reason"], "input_idle_timeout");
+        assert_eq!(end["pending"]["event"]["segment_id"], start["pending"]["event"]["segment_id"]);
+        assert!(manager.audit.next(end["pending"]["id"].as_str())["pending"].is_null());
+    }
+
+    #[tokio::test]
+    async fn managed_idle_policy_is_bound_to_remote_authorization() {
+        let (mut manager, mut owner) = test_manager(2, false);
+        manager.input_timeout = Ok(Some(Duration::from_secs(600)));
+        manager.set_managed_idle(30).unwrap();
+        assert!(manager.set_managed_idle(86401).is_err());
+        assert_eq!(manager.input_deadline(&owner).unwrap().unwrap().timeout.as_secs(), 600);
+        owner.principal.principal_id = "connector:one".into();
+        owner.session_id += 1;
+        assert_eq!(manager.input_deadline(&owner).unwrap().unwrap().timeout.as_secs(), 30);
+        manager.set_managed_idle(0).unwrap();
+        assert_eq!(manager.input_deadline(&owner).unwrap().unwrap().timeout.as_secs(), 30);
+        owner.principal.principal_id = "connector:two".into();
+        owner.session_id += 1;
+        assert_eq!(manager.input_deadline(&owner).unwrap().unwrap().timeout.as_secs(), 600);
+    }
+
+    #[tokio::test]
+    async fn connector_renegotiation_cannot_restart_input_deadline() {
+        let (mut manager, mut owner) = test_manager(2, false);
+        manager.input_timeout = Ok(Some(Duration::from_secs(30)));
+        owner.principal.principal_id = "connector:original".into();
+        let first = manager.input_deadline(&owner).unwrap().unwrap();
+        owner.session_id += 1;
+        assert!(Arc::ptr_eq(&first, &manager.input_deadline(&owner).unwrap().unwrap()));
+        *lock_recover(&first.last_input) = Some(Instant::now() - Duration::from_secs(31));
+        owner.session_id += 1;
+        assert!(matches!(manager.input_deadline(&owner), Err(error) if error.status == 403));
+        owner.session_id += 1;
+        owner.principal.principal_id = "connector:fresh".into();
+        assert!(manager.input_deadline(&owner).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn input_idle_deadline_survives_renewal_and_reconnect() {
+        let (mut manager, owner) = test_manager(2, false);
+        manager.input_timeout = Ok(Some(Duration::from_secs(30)));
+        let session = joined_session(&manager, &owner).await;
+        let deadline = session.input_deadline.as_ref().unwrap();
+        assert!(lock_recover(&deadline.last_input).is_none());
+        *lock_recover(&session.runtime) = Runtime::new();
+        session.closed.send_replace(false);
+        session.stop.store(false, Ordering::SeqCst);
+        session.publish_stream_ready();
+        assert!(lock_recover(&deadline.last_input).is_some());
+        let prior = Instant::now() - Duration::from_secs(15);
+        *lock_recover(&deadline.last_input) = Some(prior);
+        session.publish_stream_ready();
+        manager.update_access_expiry_for(owner.session_id, SystemTime::now() + Duration::from_secs(300), 2);
+        let _frames = session.subscribe_frames().unwrap();
+        session.chat.append(uuid::Uuid::new_v4(), "viewer", "test").unwrap();
+        assert!(session.capture_active(&mut None));
+        assert_eq!(*lock_recover(&deadline.last_input), Some(prior));
+        *lock_recover(&session.input) = Some(Box::new(TestInput));
+        assert!(session.with_input(|_| Err(ApiError::forbidden("rejected"))).is_err());
+        assert_eq!(*lock_recover(&deadline.last_input), Some(prior));
+        session.mouse(crate::desk::input::MouseInput::Move { x: 1, y: 1 }).unwrap();
+        assert!(lock_recover(&deadline.last_input).unwrap() > prior);
+        *lock_recover(&deadline.last_input) = Some(prior);
+        session.key(crate::desk::input::KeyInput::Text("x".into())).unwrap();
+        assert!(lock_recover(&deadline.last_input).unwrap() > prior);
+        assert!(Arc::ptr_eq(deadline, &manager.input_deadline(&owner).unwrap().unwrap()));
+        let (_, mut events) = session.subscribe_events().unwrap();
+        *lock_recover(&deadline.last_input) = Some(Instant::now() - Duration::from_secs(31));
+        assert!(session.key(crate::desk::input::KeyInput::Text("x".into())).is_err());
+        assert!(!session.capture_active(&mut None));
+        assert!(lock_recover(&session.input).is_none());
+        let event = serde_json::to_value(&*events.try_recv().unwrap()).unwrap();
+        assert_eq!(event["type"], "session.closed");
+        assert_eq!(event["payload"]["reason"], "input_idle_timeout");
+        let denied = manager.create(&owner, "local", &CreateOptions::default()).unwrap_err();
+        assert_eq!(denied.status, 403);
+        assert_eq!(denied.message, "input_idle_timeout");
+        let mut other = owner.clone();
+        other.session_id += 1;
+        assert!(manager.input_deadline(&other).unwrap().is_some());
     }
 
     #[tokio::test]

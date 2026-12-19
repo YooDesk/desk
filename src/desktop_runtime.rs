@@ -65,6 +65,14 @@ pub(crate) fn command(
     let id = request["id"].as_u64().unwrap_or(0);
 
     match request["op"].as_str() {
+        #[cfg(any(feature = "desk-engine", target_os = "android"))]
+        Some("desk.audit.v1") => return Ok(business.desk.audit.next(request["ack"].as_str())),
+        #[cfg(any(feature = "desk-engine", target_os = "android"))]
+        Some("desk.idle.v1") => {
+            let seconds = request["seconds"].as_u64().ok_or_else(|| error("invalid idle policy"))?;
+            business.desk.set_managed_idle(seconds)?;
+            return Ok(json!({"idle_seconds":seconds}));
+        }
         Some("close.owner") => {
             business.remote.close_owner(id);
             #[cfg(any(feature = "desk-engine", target_os = "android"))]

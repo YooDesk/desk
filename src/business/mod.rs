@@ -9,6 +9,7 @@
 pub mod chat;
 pub mod desk_session;
 pub mod events;
+mod intranet_audit;
 pub mod model;
 pub mod remote {
     #[derive(Default)]

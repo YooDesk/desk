@@ -167,7 +167,7 @@ pub async fn capabilities(State(state): State<Arc<AppState>>, headers: HeaderMap
         limits.insert("max_sessions".into(), state.config.max_sessions as u64);
         limits.insert("fps".into(), state.config.fps as u64);
         limits.insert("stream_ticket_ttl_seconds".into(), 30);
-        let (capabilities, platform, native_video) = DESKTOP.run(move || {
+        let (mut capabilities, platform, native_video) = DESKTOP.run(move || {
             let backend = state.business.desk.backend();
             #[cfg(feature = "desk-engine")]
             let native_video=backend.as_any_engine().is_some();
@@ -175,6 +175,7 @@ pub async fn capabilities(State(state): State<Arc<AppState>>, headers: HeaderMap
             let native_video=false;
             Ok((backend.capabilities(), backend.platform_info(),native_video))
         }).await?;
+        capabilities.file_transfer &= context.has_scope("files.read") && context.has_scope("files.write");
         let mut supported_features=capabilities.features();
         if native_video { supported_features.push("desk.video.codecs.reduce".into()); }
         if native_video && media_v2_negotiation_enabled() {

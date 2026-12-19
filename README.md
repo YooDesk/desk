@@ -1,6 +1,10 @@
 # desk
 
+受管部署中，WebService 通过插件命令 `desk.idle.v1` 传递总站按设备设置的键鼠空闲时限。0 表示沿用本机设置；非零值仅用于远控连接，不覆盖局域网设置。已开始计时的授权在重连时保留原时限。
+
 RustDesk 桌面、音视频、输入、剪贴板、文件和聊天；保留 Windows 会话 worker 与 Linux DRM/Portal/uinput worker。
+
+可在加载插件的 WebService 进程设置 `<产品前缀>_DESK_IDLE_SECONDS`（例如 `yoodesk_DESK_IDLE_SECONDS=900`），重启后生效。未设置或 `0` 不启用键鼠空闲断开；有效范围 1–86400 秒，配置非法拒绝创建桌面会话。首次出图就绪时开始计时，仅成功注入的键鼠操作重置。远程按已认证的 Connector 远控主体、局域网按访问会话计时；同一授权下切换显示器或重连不会重置。只读观看同样受限。超时关闭原桌面并释放输入，需重新授权，访问凭据原有的有效期和撤销规则不变。
 
 插件导出 `yd_plugin_v1`，独立拥有 runtime 和业务会话，通过版本化 C ABI 的宿主回调共享访问权威。
 webservice 在运行时加载本库，转发 HTTP/WebSocket；本仓库不依赖宿主 Rust crate 或兄弟仓库路径。
