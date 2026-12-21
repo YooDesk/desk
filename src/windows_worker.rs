@@ -85,6 +85,10 @@ pub(crate) fn require_clipboard_desktop() -> Result<(), ApiError> {
     Ok(())
 }
 
+fn token_user_buffer(size: DWORD) -> Vec<usize> {
+    vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())]
+}
+
 fn is_system(pid: u32) -> io::Result<bool> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -99,7 +103,7 @@ fn is_system(pid: u32) -> io::Result<bool> {
         }
         let mut size = 0;
         GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut size);
-        let mut bytes = vec![0usize; (size as usize + 7) / 8];
+        let mut bytes = token_user_buffer(size);
         let ok = GetTokenInformation(token, TokenUser, bytes.as_mut_ptr().cast(), size, &mut size);
         CloseHandle(token);
         if ok == 0 {
@@ -456,6 +460,17 @@ mod tests {
     use super::*;
     use crate::desk::engine::worker::{read_frame, write_frame};
     use serde_json::json;
+    #[test]
+    fn token_storage_covers_requested_bytes_on_each_pointer_width() {
+        for size in 1..=256 {
+            let buffer = token_user_buffer(size);
+            let allocated = std::mem::size_of_val(buffer.as_slice());
+            assert!(allocated >= size as usize);
+            assert!(allocated - (size as usize) < std::mem::size_of::<usize>());
+            assert!(buffer.as_ptr().cast::<TOKEN_USER>().is_aligned());
+        }
+    }
+
     fn client(name: &str) -> File {
         let handle = unsafe {
             CreateFileW(
