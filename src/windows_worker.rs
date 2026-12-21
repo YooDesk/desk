@@ -322,6 +322,10 @@ impl PipeEndpoint {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        self.handshake()
+    }
+
+    fn handshake(self) -> io::Result<Arc<dyn Transport>> {
         let watchdog = Watchdog::new();
         let mut file = NonblockingPipe {
             file: self.file,
@@ -467,10 +471,8 @@ mod tests {
         assert_ne!(handle, INVALID_HANDLE_VALUE);
         unsafe { File::from_raw_handle(handle.cast()) }
     }
-    #[test]
-    fn connected_pipe_with_stalled_peer_hits_request_deadline() {
-        // Test the production transport on a local pipe without the SYSTEM-only broker handshake.
-        let name = format!(r"\\.\pipe\desk-deadline-test-{}", uuid::Uuid::new_v4());
+    fn local_endpoint() -> PipeEndpoint {
+        let name = format!(r"\\.\pipe\desk-transport-test-{}", uuid::Uuid::new_v4());
         let handle = unsafe {
             CreateNamedPipeW(
                 wide(&name).as_ptr(),
@@ -485,11 +487,61 @@ mod tests {
         };
         assert_ne!(handle, INVALID_HANDLE_VALUE);
         let file = unsafe { File::from_raw_handle(handle.cast()) };
-        let mut peer = client(&name);
+        PipeEndpoint { file, name }
+    }
+
+    fn local_pair() -> (File, PipeEndpoint) {
+        let endpoint = local_endpoint();
+        let peer = client(endpoint.name());
+        let mut pid = 0;
+        assert_ne!(
+            unsafe { GetNamedPipeClientProcessId(endpoint.file.as_raw_handle().cast(), &mut pid) },
+            0
+        );
+        assert_eq!(pid, std::process::id());
+        (peer, endpoint)
+    }
+
+    fn system_pair() -> (File, PipeEndpoint) {
+        let endpoint = PipeEndpoint::new().unwrap();
+        (client(endpoint.name()), endpoint)
+    }
+
+    fn accept_system(endpoint: PipeEndpoint) -> io::Result<Arc<dyn Transport>> {
+        endpoint.accept(std::process::id(), Duration::from_secs(2))
+    }
+
+    #[test]
+    fn local_pipe_rejects_wrong_pid_and_non_system_peer() {
+        let (_peer, endpoint) = local_pair();
+        assert_eq!(
+            endpoint
+                .accept(std::process::id() + 1, Duration::from_secs(2))
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        if !is_system(std::process::id()).unwrap() {
+            assert_eq!(
+                PipeEndpoint::new().err().unwrap().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            let (_peer, endpoint) = local_pair();
+            assert_eq!(
+                accept_system(endpoint).err().unwrap().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+    }
+
+    #[test]
+    fn connected_pipe_with_stalled_peer_hits_request_deadline() {
+        let (mut peer, endpoint) = local_pair();
         let watchdog = Watchdog::new();
         let transport = PipeTransport {
             io: Mutex::new(Some(NonblockingPipe {
-                file,
+                file: endpoint.file,
                 watchdog: watchdog.clone(),
             })),
             watchdog,
@@ -515,11 +567,18 @@ mod tests {
     #[test]
     #[ignore = "requires a dedicated SYSTEM process on the Windows VM"]
     fn parent_pipe_transfers_large_frames_with_nonblocking_partial_io() {
-        let endpoint = PipeEndpoint::new().unwrap();
-        let name = endpoint.name().to_owned();
+        check_large_frames(system_pair(), accept_system);
+    }
+    #[test]
+    fn local_pipe_transfers_large_frames() {
+        check_large_frames(local_pair(), PipeEndpoint::handshake);
+    }
+    fn check_large_frames(
+        (mut file, endpoint): (File, PipeEndpoint),
+        connect: fn(PipeEndpoint) -> io::Result<Arc<dyn Transport>>,
+    ) {
         let (release, waiting) = std::sync::mpsc::channel();
         let peer = std::thread::spawn(move || {
-            let mut file = client(&name);
             let (_, nonce) = read_frame(&mut file).unwrap();
             write_frame(&mut file, &json!({"v":1,"op":"ready"}), &nonce).unwrap();
             let (request, bytes) = read_frame(&mut file).unwrap();
@@ -534,9 +593,7 @@ mod tests {
             // 保持客户端存活直到父完成读取，避免把正常 EOF 与本测试混在一起。
             let _ = waiting.recv_timeout(Duration::from_secs(5));
         });
-        let transport = endpoint
-            .accept(std::process::id(), Duration::from_secs(2))
-            .unwrap();
+        let transport = connect(endpoint).unwrap();
         let reply = transport
             .request("large", json!({"payload":"x".repeat(2 << 20)}))
             .unwrap();
@@ -548,11 +605,18 @@ mod tests {
     #[test]
     #[ignore = "requires a dedicated SYSTEM process on the Windows VM"]
     fn protocol_failure_marks_transport_unhealthy_while_peer_is_alive() {
-        let endpoint = PipeEndpoint::new().unwrap();
-        let name = endpoint.name().to_owned();
+        check_protocol_failure(system_pair(), accept_system);
+    }
+    #[test]
+    fn local_pipe_distinguishes_business_and_protocol_errors() {
+        check_protocol_failure(local_pair(), PipeEndpoint::handshake);
+    }
+    fn check_protocol_failure(
+        (mut peer, endpoint): (File, PipeEndpoint),
+        connect: fn(PipeEndpoint) -> io::Result<Arc<dyn Transport>>,
+    ) {
         let (release, waiting) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let mut peer = client(&name);
             let (_, nonce) = read_frame(&mut peer).unwrap();
             write_frame(&mut peer, &json!({"v":1,"op":"ready"}), &nonce).unwrap();
             let (request, _) = read_frame(&mut peer).unwrap();
@@ -571,9 +635,7 @@ mod tests {
             .unwrap();
             let _ = waiting.recv_timeout(Duration::from_secs(5));
         });
-        let transport = endpoint
-            .accept(std::process::id(), Duration::from_secs(2))
-            .unwrap();
+        let transport = connect(endpoint).unwrap();
         assert_eq!(
             transport.request("test", json!({})).err().unwrap().status,
             400
@@ -610,12 +672,19 @@ mod tests {
             io::ErrorKind::PermissionDenied
         );
         drop(wrong.join().unwrap());
-        let endpoint = PipeEndpoint::new().unwrap();
-        let name = endpoint.name().to_owned();
+        check_cancel_pending(system_pair(), accept_system);
+    }
+    #[test]
+    fn local_pipe_cancels_pending_io() {
+        check_cancel_pending(local_pair(), PipeEndpoint::handshake);
+    }
+    fn check_cancel_pending(
+        (mut file, endpoint): (File, PipeEndpoint),
+        connect: fn(PipeEndpoint) -> io::Result<Arc<dyn Transport>>,
+    ) {
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let mut file = client(&name);
             let (hello, nonce) = read_frame(&mut file).unwrap();
             assert_eq!(hello["v"], 1);
             assert_eq!(nonce.len(), 32);
@@ -624,9 +693,7 @@ mod tests {
             entered_tx.send(()).unwrap();
             let _ = release_rx.recv_timeout(Duration::from_secs(5));
         });
-        let transport = endpoint
-            .accept(std::process::id(), Duration::from_secs(2))
-            .unwrap();
+        let transport = connect(endpoint).unwrap();
         let requester = transport.clone();
         let request = std::thread::spawn(move || requester.request("displays", json!({})));
         entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();

@@ -216,17 +216,25 @@ async function request(c, suffix, body, method = "POST", expected = 200) {
     async ({ base, suffix, body, method, id }) => {
       const meta = await fetch(base + "access/v2/session/");
       const v = (await meta.json()).data;
+      const upload = body?.action === "files.write";
+      const download = body?.action === "files.read";
       const r = await fetch(base + `desk/api/v2/sessions/${id}/` + suffix, {
         method,
         headers: {
           "X-Desk-Stability-Probe": "1",
-          "Content-Type": "application/json",
+          "Content-Type": upload ? "application/octet-stream" : "application/json",
+          ...(upload ? { "X-Desk-Transfer-ID": String(body.transfer_id) } : {}),
+          ...(download ? { Accept: "application/octet-stream" } : {}),
           "X-CSRF-Token": v.csrf_token,
           "X-Access-Instance": meta.headers.get("x-access-instance"),
           "X-Request-ID": crypto.randomUUID(),
         },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: upload ? Uint8Array.fromBase64(body.data) : JSON.stringify(body),
       });
+      if (download && r.ok) {
+        const data = new Uint8Array(await r.arrayBuffer()).toBase64();
+        return { status: r.status, value: { data } };
+      }
       const raw = await r.text();
       return { status: r.status, value: raw ? JSON.parse(raw) : null };
     },
@@ -287,37 +295,24 @@ async function files(c) {
       path,
       size: bytes.length,
     });
-    for (let offset = 0; offset < bytes.length; offset += 131072)
-      await endpoint(c, {
-        action: "files.write",
-        transfer_id: up.transfer_id,
-        offset,
-        data: bytes.subarray(offset, offset + 131072).toString("base64"),
-      });
+    const receipt = await endpoint(c, {
+      action: "files.write",
+      transfer_id: up.transfer_id,
+      data: bytes.toString("base64"),
+    });
+    assert.equal(receipt.offset, bytes.length);
     const committed = await endpoint(c, {
       action: "files.commit",
       transfer_id: up.transfer_id,
     });
     assert.equal(committed.name, path);
     const down = await endpoint(c, { action: "files.download", path });
-    let offset = 0;
-    const hash = createHash("sha256");
-    while (offset < bytes.length) {
-      const block = await endpoint(c, {
-        action: "files.read",
-        transfer_id: down.transfer_id,
-        offset,
-      });
-      const data = Buffer.from(block.data, "base64");
-      assert.ok(data.length);
-      hash.update(data);
-      offset += data.length;
-      assert.equal(block.offset, offset);
-    }
-    assert.equal(
-      hash.digest("hex"),
-      createHash("sha256").update(bytes).digest("hex"),
-    );
+    const received = await endpoint(c, {
+      action: "files.read",
+      transfer_id: down.transfer_id,
+      offset: 0,
+    });
+    assert.deepEqual(Buffer.from(received, "base64"), bytes);
     await endpoint(c, { action: "files.delete", path, kind: "file" });
     paths.delete(path);
     report.files++;
@@ -330,7 +325,6 @@ async function files(c) {
     await endpoint(c, {
       action: "files.write",
       transfer_id: cancel.transfer_id,
-      offset: 0,
       data: bytes.subarray(0, 131072).toString("base64"),
     });
     await endpoint(c, {

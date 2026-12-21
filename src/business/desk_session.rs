@@ -35,12 +35,12 @@ fn endpoint_rule(action: &str) -> Option<(&'static [&'static str], Option<&'stat
         "files.upload" => (&["action", "path", "size", "root_id"], write),
         "files.create" | "files.delete" => (&["action", "path", "kind", "root_id"], write),
         "files.rename" => (&["action", "path", "name", "root_id"], write),
-        "files.write" => (&["action", "transfer_id", "offset", "data"], write),
         "files.read" => (&["action", "transfer_id", "offset"], read),
         "files.commit" => (&["action", "transfer_id"], write),
         "files.cancel" => (&["action", "transfer_id"], read),
         "privacy.set" => (&["action", "enabled"], None),
         "chat.read" => (&["action", "after"], None),
+        "chat.audit.start" | "chat.audit.stop" => (&["action"], None),
         "chat.send" => (&["action", "message_id", "text"], None),
         _ => return None,
     })
@@ -61,8 +61,9 @@ pub(crate) fn authorize_endpoint<'request>(
                 || id.strip_prefix("drive-").is_some_and(|drive| matches!(drive.as_bytes(), [b'A'..=b'Z']))
         })
     });
-    if !valid_root || fields.len() + usize::from(optional_root) != keys.len()
-        || fields.keys().any(|key| !keys.contains(&key.as_str()))
+    let audit = fields.contains_key("audit") && matches!(action, "files.upload" | "files.download") && value["audit"].is_boolean();
+    if !valid_root || fields.len() + usize::from(optional_root) != keys.len() + usize::from(audit)
+        || fields.keys().any(|key| !keys.contains(&key.as_str()) && !(audit && key == "audit"))
     {
         return Err(ApiError::invalid_request("invalid endpoint fields"));
     }
@@ -90,6 +91,7 @@ pub type AudioSubscription = (broadcast::Receiver<Arc<Vec<u8>>>, Option<Arc<Vec<
 /// 采集轮询超时；超时表示画面无变化，不产生帧。
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(120);
 const STREAM_ATTACH_TIMEOUT: Duration = Duration::from_secs(30);
+const STREAM_RECONNECT_WINDOW: Duration = Duration::from_secs(5);
 const EXCLUSIVE_STREAM_BUSY: &str = "exclusive video stream already attached";
 
 /// 默认会话上限：本机单用户场景，限制并发采集占用。
@@ -103,25 +105,24 @@ struct Owner {
 }
 
 struct InputDeadline {
-    timeout: Duration,
-    last_input: Mutex<Option<Instant>>,
+    timeout: Option<Duration>,
+    last_input: Option<Instant>,
 }
 
 impl InputDeadline {
     fn expired(&self) -> bool {
-        lock_recover(&self.last_input).is_some_and(|last| last.elapsed() >= self.timeout)
+        self.last_input.zip(self.timeout).is_some_and(|(last, timeout)| last.elapsed() >= timeout)
     }
 
-    fn record_success(&self) {
-        let mut last = lock_recover(&self.last_input);
-        if last.is_some_and(|value| value.elapsed() < self.timeout) {
-            *last = Some(Instant::now());
+    fn record_success(&mut self) {
+        if self.last_input.is_some() && !self.expired() {
+            self.last_input = Some(Instant::now());
         }
     }
 }
 
 struct InputLease {
-    deadline: Arc<InputDeadline>,
+    deadline: Arc<Mutex<InputDeadline>>,
     access_session_id: u64,
     expires_at: SystemTime,
 }
@@ -137,8 +138,7 @@ fn input_timeout() -> Result<Option<Duration>, ApiError> {
         return Ok(None);
     };
     match raw.to_str().and_then(|value| value.parse::<u64>().ok()) {
-        Some(0) => Ok(None),
-        Some(seconds @ 1..=86400) => Ok(Some(Duration::from_secs(seconds))),
+        Some(seconds @ 0..=86400) => Ok(Some(Duration::from_secs(seconds))),
         _ => Err(ApiError::forbidden("invalid desktop idle policy")),
     }
 }
@@ -153,6 +153,7 @@ struct Runtime {
     closed_reason: Option<String>,
     stream_generation: u64,
     audit_start: Option<(SystemTime, Instant)>,
+    audit_disconnect: Option<Instant>,
 }
 
 impl Runtime {
@@ -165,10 +166,14 @@ impl Runtime {
             closed_reason: None,
             stream_generation: 0,
             audit_start: None,
+            audit_disconnect: None,
         }
     }
 
     fn transition(&mut self, state: SessionStateKind, stream_available: bool) -> u64 {
+        if state.is_terminal() && self.audit_start.is_some() {
+            self.audit_disconnect.get_or_insert_with(Instant::now);
+        }
         self.state = state;
         self.stream_available = stream_available;
         self.revision += 1;
@@ -178,6 +183,10 @@ impl Runtime {
 
 /// desk 会话。
 pub struct DeskSession {
+    chat_approval: Option<Arc<super::file_approval::Broker>>,
+    chat_change: tokio::sync::Mutex<()>,
+    file_approval: Option<(Arc<super::file_approval::Broker>, super::file_approval::Permissions)>,
+    encoder_settings: EncoderSettings,
     audit: Option<Arc<super::intranet_audit::AuditQueue>>,
     id: uuid::Uuid,
     owner: Owner,
@@ -209,7 +218,7 @@ pub struct DeskSession {
     worker_done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     created_at: SystemTime,
     access_expires_at: Mutex<SystemTime>,
-    input_deadline: Option<Arc<InputDeadline>>,
+    input_deadline: Option<Arc<Mutex<InputDeadline>>>,
     /// 创建时固定的后端能力；会话存续期间不变。
     capabilities: crate::desk::DeskCapabilities,
     /// 剪贴板访问；`None` 表示后端不支持。
@@ -223,7 +232,7 @@ pub struct DeskSession {
     audio_format: Mutex<Option<Arc<Vec<u8>>>>,
     #[cfg(feature = "desk-engine")]
     engine_conn: i32,
-    endpoint_lock: Mutex<()>,
+    endpoint_lock: Mutex<super::intranet_audit::Transfers>,
     #[cfg(feature = "desk-engine")]
     media_lock: Mutex<()>,
 }
@@ -284,6 +293,72 @@ impl Drop for ExclusiveVideoStream {
 }
 
 impl DeskSession {
+    pub(crate) async fn change_chat_audit(self: &Arc<Self>, enable: bool, context: &AccessContext) -> Result<(), ApiError> {
+        let broker = self.chat_approval.as_ref().ok_or_else(|| ApiError::forbidden("not a managed session"))?;
+        let _change = self.chat_change.try_lock().map_err(|_| ApiError::state_conflict("chat approval pending"))?;
+        self.require_active_endpoint()?;
+        if enable {
+            if self.read_only || self.chat.audit_owner().is_some() {
+                return Err(ApiError::state_conflict("chat audit unavailable"));
+            }
+            let remaining = context.expires_at.min(context.absolute_expires_at).duration_since(SystemTime::now())
+                .map_err(|_| ApiError::forbidden("chat access expired"))?;
+            let permissions = super::file_approval::Permissions::default();
+            tokio::select! {
+                biased;
+                _ = self.closed() => return Err(ApiError::forbidden("session closed")),
+                _ = tokio::time::sleep(remaining) => return Err(ApiError::forbidden("chat access expired")),
+                result = permissions.approve(broker, self.id, "chat.audit", "chat.audit.start") => result?,
+            }
+        }
+        let _guard = self.lock_active(&self.endpoint_lock)?;
+        self.chat.set_audit(self, enable)
+    }
+
+    pub(super) fn record_chat(&self, message: &super::chat::ChatMessage) {
+        if let Some(audit) = &self.audit {
+            if self.require_active_endpoint().is_ok() {
+                audit.record_chat(&self.owner.principal_id, self.id, message);
+            }
+        }
+    }
+
+    pub(crate) async fn approve_file(&self, action: &str, context: &AccessContext) -> Result<(), ApiError> {
+        if !action.starts_with("files.") || action == "files.cancel" {
+            return Ok(());
+        }
+        let Some((broker, permissions)) = &self.file_approval else {
+            return if context.has_scope("files.confirm") {
+                Err(ApiError::forbidden("file approval unavailable"))
+            } else {
+                Ok(())
+            };
+        };
+        let direction = match action {
+            // Binary uploads have no JSON endpoint rule.
+            "files.write" => "files.write",
+            _ => endpoint_rule(action).and_then(|(_, scope)| scope)
+                .ok_or_else(|| ApiError::forbidden("unknown file action"))?,
+        };
+        self.require_active_endpoint()?;
+        if self.read_only && direction == "files.write" {
+            return Err(ApiError::forbidden("session is read-only"));
+        }
+        let remaining = context.expires_at.min(context.absolute_expires_at)
+            .duration_since(SystemTime::now()).map_err(|_| ApiError::forbidden("file access expired"))?;
+        tokio::select! {
+            biased;
+            _ = self.closed() => return Err(ApiError::forbidden("session closed")),
+            _ = tokio::time::sleep(remaining) => return Err(ApiError::forbidden("file access expired")),
+            result = permissions.approve(broker, self.id, direction, action) => result?,
+        }
+        self.require_active_endpoint()?;
+        if SystemTime::now() >= context.expires_at.min(context.absolute_expires_at) {
+            return Err(ApiError::forbidden("file access expired"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn video_reference(&self,frame:&Arc<Vec<u8>>,pts:i64)->Option<crate::desk::video_reference::VideoReference> {
         self.frame_references.get(frame,pts)
     }
@@ -377,7 +452,7 @@ impl DeskSession {
         operation(clipboard)
     }
 
-    fn lock_active<'lock>(&self, lock: &'lock Mutex<()>) -> Result<std::sync::MutexGuard<'lock, ()>, ApiError> {
+    fn lock_active<'lock, State>(&self, lock: &'lock Mutex<State>) -> Result<std::sync::MutexGuard<'lock, State>, ApiError> {
         self.require_active_endpoint()?;
         let guard = lock_recover(lock);
         self.require_active_endpoint()?;
@@ -389,7 +464,7 @@ impl DeskSession {
         if self.stop.load(Ordering::SeqCst) {
             return false;
         }
-        if self.input_deadline.as_ref().is_some_and(|deadline| deadline.expired()) {
+        if self.input_deadline.as_ref().is_some_and(|deadline| lock_recover(deadline).expired()) {
             self.close("input_idle_timeout");
             return false;
         }
@@ -419,7 +494,7 @@ impl DeskSession {
     /// 扩展操作只允许访问存续且未到期的会话。
     fn require_active_endpoint(&self) -> Result<(), ApiError> {
         if self.stop.load(Ordering::SeqCst)
-            || self.input_deadline.as_ref().is_some_and(|deadline| deadline.expired())
+            || self.input_deadline.as_ref().is_some_and(|deadline| lock_recover(deadline).expired())
             || SystemTime::now() >= *lock_recover(&self.access_expires_at)
         {
             return Err(ApiError::state_conflict("session is closed or expired"));
@@ -436,7 +511,7 @@ impl DeskSession {
 
     /// 会话拥有扩展操作；关闭与写入串行，不能在收尾后重新打开隐私屏。
     pub fn endpoint(&self, value: &serde_json::Value) -> Result<serde_json::Value, ApiError> {
-        let _guard = self.lock_active(&self.endpoint_lock)?;
+        let _transfers = self.lock_active(&self.endpoint_lock)?;
         let action = value["action"].as_str().unwrap_or("");
         if action == "video.codecs" {
             let codecs=parse_codec_reduction(value)?;
@@ -450,7 +525,11 @@ impl DeskSession {
             return Ok(serde_json::json!({"released": true}));
         }
         if action.starts_with("chat.") {
-            return self.chat.endpoint(value, self.read_only);
+            let mut response = self.chat.endpoint(value, self.read_only, self.id)?;
+            if action == "chat.read" && self.chat_approval.is_some() && !self.read_only {
+                response["chat_audit"] = (self.chat.audit_owner() == Some(self.id)).into();
+            }
+            return Ok(response);
         }
         #[cfg(feature = "desk-engine")]
         {
@@ -459,7 +538,42 @@ impl DeskSession {
             {
                 return Err(ApiError::forbidden("session is read-only"));
             }
-            crate::desk::engine::EngineBackend.endpoint(self.engine_conn, value)
+            let mut transfers = _transfers;
+            let mut request;
+            let payload = if value.get("audit").is_some() {
+                request = value.clone();
+                request.as_object_mut().unwrap().remove("audit");
+                &request
+            } else { value };
+            let mut result = crate::desk::engine::EngineBackend.endpoint(self.engine_conn, payload);
+            if self.audit.is_some() && self.file_approval.is_some() {
+                match action {
+                    "files.list" | "files.roots" => {
+                        if let Ok(response) = &mut result {
+                            response["file_audit_available"] = true.into();
+                        }
+                    }
+                    "files.upload" | "files.download" if value["audit"] == true => {
+                        if let (Some((_, permissions)), Ok(response)) = (&self.file_approval, &result) {
+                            if permissions.audit_allowed(action == "files.upload") {
+                                transfers.begin(value, response);
+                            }
+                        }
+                    }
+                    "files.commit" | "files.cancel" => {
+                        if let Some(id) = value["transfer_id"].as_i64().and_then(|id| i32::try_from(id).ok()) {
+                            match &result {
+                                Ok(reply) if reply["committed"] == true => transfers.finish(id, "success", reply["name"].as_str(), self),
+                                Ok(reply) if reply["cancelled"] == true => transfers.finish(id, "cancelled", None, self),
+                                Err(_) => transfers.failed(id),
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            result
         }
         #[cfg(not(feature = "desk-engine"))]
         {
@@ -470,17 +584,27 @@ impl DeskSession {
 
     #[cfg(feature = "desk-engine")]
     pub(crate) fn write_file_block(&self, id: i32, offset: u64, bytes: &[u8]) -> Result<(), ApiError> {
-        let _guard = self.lock_active(&self.endpoint_lock)?;
+        let mut transfers = self.lock_active(&self.endpoint_lock)?;
         if self.read_only {
             return Err(ApiError::forbidden("session is read-only"));
         }
         crate::desk::engine::rpc::write_file_block(self.engine_conn, id, offset, bytes)
+            .inspect_err(|_| transfers.failed(id))
     }
 
     #[cfg(feature = "desk-engine")]
     pub(crate) fn read_file_block(&self, id: i32, offset: u64) -> Result<(Vec<u8>, bool), ApiError> {
-        let _guard = self.lock_active(&self.endpoint_lock)?;
-        crate::desk::engine::rpc::read_file_block(self.engine_conn, id, offset)
+        let mut transfers = self.lock_active(&self.endpoint_lock)?;
+        let result = crate::desk::engine::rpc::read_file_block(self.engine_conn, id, offset)
+            .inspect_err(|_| transfers.failed(id))?;
+        if result.1 { transfers.finish(id, "success", None, self); }
+        Ok(result)
+    }
+
+    pub(super) fn record_file(&self, file: serde_json::Value) {
+        if let Some(audit) = &self.audit {
+            audit.record_file(&self.owner.principal_id, self.id, file);
+        }
     }
 
     /// 流控绑定本会话，和关闭串行；只读观众也必须能够确认视频。
@@ -625,11 +749,12 @@ impl DeskSession {
         if self.exclusive_video.load(Ordering::Acquire) || (exclusive && self.frames.receiver_count() != 0) {
             return Err(ApiError::state_conflict(EXCLUSIVE_STREAM_BUSY));
         }
-        if !runtime.stream_available {
+        if !runtime.stream_available || runtime.audit_disconnect.is_some_and(|at| at.elapsed() >= STREAM_RECONNECT_WINDOW) {
             return Err(ApiError::state_conflict("stream is not available"));
         }
         runtime.stream_generation = runtime.stream_generation.checked_add(1)
             .ok_or_else(|| ApiError::state_conflict("stream generation exhausted"))?;
+        runtime.audit_disconnect = None;
         let receiver = self.frames.subscribe();
         if runtime.stream_generation == 1 {
             if let Some(audit) = &self.audit {
@@ -654,9 +779,18 @@ impl DeskSession {
 
     /// Only a currently idle subscription generation may start a cleanup grace period.
     pub(crate) fn idle_stream_generation(&self) -> Option<u64> {
-        let runtime = lock_recover(&self.runtime);
-        (self.frames.receiver_count() == 0 && !runtime.state.is_terminal())
-            .then_some(runtime.stream_generation)
+        let mut runtime = lock_recover(&self.runtime);
+        if self.frames.receiver_count() != 0 || runtime.state.is_terminal() {
+            return None;
+        }
+        if runtime.audit_start.is_some() {
+            runtime.audit_disconnect.get_or_insert_with(Instant::now);
+        }
+        Some(runtime.stream_generation)
+    }
+
+    pub(crate) fn stream_reconnect_grace(&self, media: bool) -> Duration {
+        if media || self.audit.is_some() { STREAM_RECONNECT_WINDOW } else { Duration::ZERO }
     }
 
     pub(crate) fn close_idle_stream_generation(&self, generation: u64) {
@@ -702,7 +836,7 @@ impl DeskSession {
         let sink = guard.as_mut().ok_or_else(|| ApiError::state_conflict("input not available"))?;
         send(sink.as_mut())?;
         if let Some(deadline) = &self.input_deadline {
-            deadline.record_success();
+            lock_recover(deadline).record_success();
         }
         Ok(())
     }
@@ -768,9 +902,16 @@ impl DeskSession {
 
     fn finish_close(&self, revision: u64, reason: &str) {
         if let Some(audit) = &self.audit {
-            let start = lock_recover(&self.runtime).audit_start.take();
-            if let Some((started, clock)) = start {
-                audit.record(&self.owner.principal_id, self.id, started + clock.elapsed(), Some(reason));
+            lock_recover(&self.endpoint_lock).close(self);
+            self.chat.stop_audit(self.id);
+            let ended = {
+                let mut runtime = lock_recover(&self.runtime);
+                runtime.audit_start.take().map(|(started, clock)| {
+                    started + runtime.audit_disconnect.unwrap_or_else(Instant::now).saturating_duration_since(clock)
+                })
+            };
+            if let Some(ended) = ended {
+                audit.record(&self.owner.principal_id, self.id, ended, Some(reason));
             }
         }
         // 释放输入：先抬起所有按下的键/按钮，避免目标机卡住。
@@ -798,7 +939,7 @@ impl DeskSession {
 
     fn publish_stream_ready(&self) {
         if let Some(deadline) = &self.input_deadline {
-            lock_recover(&deadline.last_input).get_or_insert_with(Instant::now);
+            lock_recover(deadline).last_input.get_or_insert_with(Instant::now);
         }
         self.publish_state(SessionStateKind::TransportReady, true);
         self.publish_state(SessionStateKind::Active, true);
@@ -851,16 +992,22 @@ impl DeskSession {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ManagedPolicy {
+    timeout: Option<Duration>,
+    encoder: EncoderSettings,
+}
+
 /// desk 会话管理器。
 pub struct DeskSessionManager {
+    pub(crate) file_approvals: Arc<super::file_approval::Broker>,
     pub(crate) audit: Arc<super::intranet_audit::AuditQueue>,
-    managed: AtomicBool,
+    managed: Mutex<Option<ManagedPolicy>>,
     backend: Arc<dyn Backend>,
     clock: Arc<dyn Clock>,
     sessions: Mutex<HashMap<uuid::Uuid, Arc<DeskSession>>>,
     input_leases: Mutex<HashMap<InputOwner, InputLease>>,
     input_timeout: Result<Option<Duration>, ApiError>,
-    managed_idle: std::sync::atomic::AtomicU64,
     chats: Mutex<HashMap<String, Arc<super::chat::ChatRoom>>>,
     max_sessions: usize,
     product_id: String,
@@ -899,10 +1046,10 @@ impl DeskSessionManager {
             clock: Arc::new(crate::access::SystemClock),
             sessions: Mutex::new(HashMap::new()),
             audit: Arc::default(),
-            managed: AtomicBool::new(false),
+            file_approvals: Arc::default(),
+            managed: Mutex::new(None),
             input_leases: Mutex::new(HashMap::new()),
             input_timeout: input_timeout(),
-            managed_idle: std::sync::atomic::AtomicU64::new(0),
             chats: Mutex::new(HashMap::new()),
             max_sessions: max_sessions.max(1),
             product_id: product_id.to_string(),
@@ -910,16 +1057,46 @@ impl DeskSessionManager {
         }
     }
 
-    pub(crate) fn set_managed_idle(&self, seconds: u64) -> Result<(), ApiError> {
-        if seconds > 86400 {
-            return Err(ApiError::invalid_request("invalid desktop idle timeout"));
+    pub(crate) fn set_managed_policy(&self, seconds: u64, fps: u32, bitrate_kbps: u32) -> Result<(), ApiError> {
+        if seconds > 86400 || !matches!(fps, 0 | 10..=120) || !matches!(bitrate_kbps, 0 | 1000..=100000) {
+            return Err(ApiError::invalid_request("invalid managed desktop policy"));
         }
-        self.managed_idle.store(seconds, Ordering::Release);
-        self.managed.store(true, Ordering::Release);
+        let mut encoder = self.encoder_settings;
+        if fps != 0 {
+            encoder.fps = fps;
+        }
+        if bitrate_kbps != 0 {
+            encoder.bitrate_bps = bitrate_kbps * 1000;
+        }
+        // Explicit local zero disables the timer. Only managed desktops default to 15 minutes.
+        let timeout = if seconds == 0 {
+            self.input_timeout.clone()?.unwrap_or(Duration::from_secs(900))
+        } else {
+            Duration::from_secs(seconds)
+        };
+        let timeout = (!timeout.is_zero()).then_some(timeout);
+        let leases = lock_recover(&self.input_leases);
+        *lock_recover(&self.managed) = Some(ManagedPolicy { timeout, encoder });
+        for (owner, lease) in leases.iter() {
+            if matches!(owner, InputOwner::Connector(_)) {
+                let mut deadline = lock_recover(&lease.deadline);
+                if !deadline.expired() {
+                    deadline.timeout = timeout;
+                }
+            }
+        }
         Ok(())
     }
 
-    fn input_deadline(&self, context: &AccessContext) -> Result<Option<Arc<InputDeadline>>, ApiError> {
+    fn managed_policy(&self, context: &AccessContext) -> Option<ManagedPolicy> {
+        if context.principal.principal_id.starts_with("connector:") {
+            *lock_recover(&self.managed)
+        } else {
+            None
+        }
+    }
+
+    fn input_deadline(&self, context: &AccessContext) -> Result<Option<Arc<Mutex<InputDeadline>>>, ApiError> {
         let now = self.clock.now();
         let mut leases = lock_recover(&self.input_leases);
         let key = match context.principal.principal_id.strip_prefix("connector:") {
@@ -929,23 +1106,24 @@ impl DeskSessionManager {
         if let Some(lease) = leases.get_mut(&key) {
             lease.access_session_id = context.session_id;
             lease.expires_at = lease.expires_at.max(context.expires_at);
-            if lease.deadline.expired() {
+            if lock_recover(&lease.deadline).expired() {
                 return Err(ApiError::forbidden("input_idle_timeout"));
             }
             return Ok(Some(lease.deadline.clone()));
         }
-        let timeout = match self.managed_idle.load(Ordering::Acquire) {
-            seconds @ 1.. if matches!(&key, InputOwner::Connector(_)) => Duration::from_secs(seconds),
-            _ => match self.input_timeout.clone()? {
-                Some(value) => value,
-                None => return Ok(None),
-            },
+        let managed = self.managed_policy(context);
+        let timeout = match managed {
+            Some(policy) => policy.timeout,
+            None => self.input_timeout.clone()?.filter(|duration| !duration.is_zero()),
         };
+        if timeout.is_none() && managed.is_none() {
+            return Ok(None);
+        }
         leases.retain(|_, lease| lease.expires_at > now || Arc::strong_count(&lease.deadline) > 1);
         if leases.len() >= 4096 {
             return Err(ApiError::forbidden("desktop idle tracking capacity reached"));
         }
-        let deadline = Arc::new(InputDeadline { timeout, last_input: Mutex::new(None) });
+        let deadline = Arc::new(Mutex::new(InputDeadline { timeout, last_input: None }));
         leases.insert(key, InputLease {
             deadline: deadline.clone(),
             access_session_id: context.session_id,
@@ -982,7 +1160,9 @@ impl DeskSessionManager {
     pub fn chat_rooms(&self) -> serde_json::Value {
         let mut chats = lock_recover(&self.chats);
         chats.retain(|_, room| !room.is_closed());
-        serde_json::json!({"rooms": chats.iter().filter_map(|(id, room)| room.read(0).ok().map(|history| serde_json::json!({"conversation_id": id, "history": history}))).collect::<Vec<_>>()})
+        serde_json::json!({"rooms": chats.iter().filter_map(|(id, room)| room.read(0).ok().map(|history| {
+            serde_json::json!({"conversation_id": id, "history": history, "chat_audit": room.audit_owner().is_some()})
+        })).collect::<Vec<_>>()})
     }
 
     /// 本机管理入口只向已经存在的房间发言，不能匿名建立远程会话。
@@ -1079,8 +1259,13 @@ impl DeskSessionManager {
         let clipboard = self.backend.clipboard();
         let (audio_tx, _) = broadcast::channel(32);
 
+        let policy = self.managed_policy(context);
         let session = Arc::new(DeskSession {
-            audit: self.managed.load(Ordering::Acquire).then(|| self.audit.clone()),
+            chat_approval: policy.map(|_| self.file_approvals.clone()),
+            chat_change: Default::default(),
+            file_approval: context.has_scope("files.confirm").then(|| (self.file_approvals.clone(), Default::default())),
+            encoder_settings: policy.map_or(self.encoder_settings, |policy| policy.encoder),
+            audit: policy.map(|_| self.audit.clone()),
             id,
             owner: Owner {
                 access_session_id: context.session_id,
@@ -1117,7 +1302,7 @@ impl DeskSessionManager {
             audio_format: Mutex::new(None),
             #[cfg(feature = "desk-engine")]
             engine_conn: next_engine_conn(),
-            endpoint_lock: Mutex::new(()),
+            endpoint_lock: Mutex::default(),
             #[cfg(feature = "desk-engine")]
             media_lock: Mutex::new(()),
         });
@@ -1147,7 +1332,7 @@ impl DeskSessionManager {
         done: std::sync::mpsc::Sender<()>,
     ) {
         let backend = self.backend.clone();
-        let encoder_settings = self.encoder_settings;
+        let encoder_settings = session.encoder_settings;
         tokio::task::spawn_blocking(move || {
             let display_id = session.display;
             let mut capturer = match backend.create_capturer(display_id) {
@@ -1709,11 +1894,15 @@ fn to_message(encoded: EncodedFrame) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[path = "managed_video_test.rs"]
+mod managed_video_test;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::access::{AccessMode, LocalPrincipal};
 
-    fn context() -> AccessContext {
+    pub(super) fn context() -> AccessContext {
         AccessContext {
             session_id: 7,
             principal: LocalPrincipal {
@@ -1897,8 +2086,12 @@ pub(crate) mod tests {
     }
 
     async fn joined_session(manager: &DeskSessionManager, owner: &AccessContext) -> Arc<DeskSession> {
+        joined_with_options(manager, owner, &CreateOptions::default()).await
+    }
+
+    async fn joined_with_options(manager: &DeskSessionManager, owner: &AccessContext, options: &CreateOptions) -> Arc<DeskSession> {
         let session = manager
-            .create(owner, "local", &CreateOptions::default())
+            .create(owner, "local", options)
             .unwrap();
         let joined = session.clone();
         tokio::task::spawn_blocking(move || joined.join_worker(Duration::from_secs(5)))
@@ -1909,13 +2102,55 @@ pub(crate) mod tests {
 
     pub(crate) async fn ready_stream_session() -> (DeskSessionManager, Arc<DeskSession>) {
         let (manager, owner) = test_manager(1, false);
-        let session = joined_session(&manager, &owner).await;
+        let session = ready_test_session(&manager, &owner).await;
+        (manager, session)
+    }
+
+    pub(crate) async fn file_confirmation_session() -> (DeskSessionManager, Arc<DeskSession>, AccessContext) {
+        let (manager, mut owner) = test_manager(1, false);
+        manager.set_managed_policy(0, 0, 0).unwrap();
+        owner.absolute_expires_at = owner.expires_at;
+        owner.principal.principal_id = "connector:fixture".into();
+        owner.principal.scopes.extend(["files.read".into(), "files.write".into(), "files.confirm".into()]);
+        let session = ready_test_session(&manager, &owner).await;
+        (manager, session, owner)
+    }
+
+    #[cfg(all(windows, feature = "desk-engine"))]
+    pub(crate) fn file_connection(session: &DeskSession) -> i32 {
+        session.engine_conn
+    }
+
+    async fn ready_test_session(manager: &DeskSessionManager, owner: &AccessContext) -> Arc<DeskSession> {
+        let session = joined_session(manager, owner).await;
+        mark_ready(&session);
+        session
+    }
+
+    fn mark_ready(session: &DeskSession) {
         // 此处只测试已就绪状态下的订阅/关闭锁序，不启动真实采集。
         *session.runtime.lock().unwrap() = Runtime::new();
         session.closed.send_replace(false);
         session.runtime.lock().unwrap().transition(SessionStateKind::TransportReady,true);
         session.stop.store(false, Ordering::SeqCst);
-        (manager, session)
+    }
+
+    #[tokio::test]
+    async fn file_approval_checks_read_only_and_access_deadline_before_prompting() {
+        let (manager, mut owner) = test_manager(1, false);
+        owner.absolute_expires_at = owner.expires_at;
+        owner.principal.scopes.extend(["files.confirm".into(), "files.read".into(), "files.write".into()]);
+        let options = CreateOptions { read_only: true, ..Default::default() };
+        let session = joined_with_options(&manager, &owner, &options).await;
+        mark_ready(&session);
+        for action in ["files.upload", "files.write", "files.commit", "files.create", "files.delete", "files.rename"] {
+            let error = session.approve_file(action, &owner).await.unwrap_err();
+            assert_eq!(error.status, 403);
+            assert_eq!(error.message, "session is read-only");
+        }
+        assert_eq!(session.approve_file("files.list", &owner).await.unwrap_err().message, "file approval required");
+        owner.absolute_expires_at = SystemTime::UNIX_EPOCH;
+        assert_eq!(session.approve_file("files.list", &owner).await.unwrap_err().message, "file access expired");
     }
 
     #[tokio::test]
@@ -1976,7 +2211,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn managed_stream_audit_tracks_first_subscription_and_terminal_close() {
         let (manager, mut owner) = test_manager(2, false);
-        manager.set_managed_idle(0).unwrap();
+        manager.set_managed_policy(0, 0, 0).unwrap();
         owner.principal.principal_id = "connector:fixture-session".into();
         let session = joined_session(&manager, &owner).await;
         assert!(manager.audit.next(None)["pending"].is_null());
@@ -2005,20 +2240,115 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn managed_reconnect_uses_actual_disconnect_without_grace_time() {
+        let (manager, mut owner) = test_manager(2, false);
+        manager.set_managed_policy(0, 0, 0).unwrap();
+        owner.principal.principal_id = "connector:reconnect".into();
+        let session = joined_session(&manager, &owner).await;
+        *lock_recover(&session.runtime) = Runtime::new();
+        session.closed.send_replace(false);
+        session.stop.store(false, Ordering::SeqCst);
+        session.publish_stream_ready();
+        assert_eq!(session.stream_reconnect_grace(false), Duration::from_secs(5));
+        let first = session.subscribe_frames().unwrap();
+        let start = manager.audit.next(None);
+        drop(first);
+        let old = session.idle_stream_generation().unwrap();
+        let second = session.subscribe_frames().unwrap();
+        assert!(lock_recover(&session.runtime).audit_disconnect.is_none());
+        drop(second);
+        let current = session.idle_stream_generation().unwrap();
+        session.close_idle_stream_generation(old);
+        assert_eq!(manager.audit.next(None), start);
+        {
+            let mut runtime = lock_recover(&session.runtime);
+            let disconnect = Instant::now() - Duration::from_secs(5);
+            runtime.audit_start.as_mut().unwrap().1 = disconnect - Duration::from_secs(12);
+            runtime.audit_disconnect = Some(disconnect);
+        }
+        assert!(session.subscribe_frames().is_err());
+        session.close_idle_stream_generation(current);
+        let end = manager.audit.next(start["pending"]["id"].as_str());
+        assert_eq!(end["pending"]["event"]["reason"], "stream_disconnected");
+        assert_eq!(end["pending"]["event"]["segment_id"], start["pending"]["event"]["segment_id"]);
+        let started = start["pending"]["event"]["timestamp_ms"].as_u64().unwrap();
+        assert_eq!(end["pending"]["event"]["timestamp_ms"], started + 12_000);
+        assert!(manager.audit.next(end["pending"]["id"].as_str())["pending"].is_null());
+    }
+
+    #[tokio::test]
+    async fn managed_quality_is_snapshotted_only_for_new_remote_sessions() {
+        let (manager, mut owner) = test_manager(4, false);
+        manager.set_managed_policy(900, 15, 1500).unwrap();
+        let local = joined_session(&manager, &owner).await;
+        assert_eq!(local.encoder_settings.fps, manager.encoder_settings.fps);
+        assert_eq!(local.encoder_settings.bitrate_bps, manager.encoder_settings.bitrate_bps);
+        owner.principal.principal_id = "connector:quality".into();
+        owner.session_id += 1;
+        for (fps, bitrate) in [(9, 1500), (121, 1500), (15, 999), (15, 100001)] {
+            assert!(manager.set_managed_policy(20, fps, bitrate).is_err());
+        }
+        let first = joined_session(&manager, &owner).await;
+        manager.set_managed_policy(60, 120, 0).unwrap();
+        let second = joined_session(&manager, &owner).await;
+        assert_eq!(first.encoder_settings.fps, 15);
+        assert_eq!(first.encoder_settings.bitrate_bps, 1_500_000);
+        assert_eq!(second.encoder_settings.fps, 120);
+        assert_eq!(second.encoder_settings.bitrate_bps, manager.encoder_settings.bitrate_bps);
+        manager.set_managed_policy(60, 0, 100000).unwrap();
+        let third = joined_session(&manager, &owner).await;
+        assert_eq!(third.encoder_settings.fps, manager.encoder_settings.fps);
+        assert_eq!(third.encoder_settings.bitrate_bps, 100_000_000);
+        assert_eq!(third.encoder_settings.reference_policy_v1, manager.encoder_settings.reference_policy_v1);
+    }
+
+    #[tokio::test]
     async fn managed_idle_policy_is_bound_to_remote_authorization() {
         let (mut manager, mut owner) = test_manager(2, false);
         manager.input_timeout = Ok(Some(Duration::from_secs(600)));
-        manager.set_managed_idle(30).unwrap();
-        assert!(manager.set_managed_idle(86401).is_err());
-        assert_eq!(manager.input_deadline(&owner).unwrap().unwrap().timeout.as_secs(), 600);
+        manager.set_managed_policy(30, 0, 0).unwrap();
+        assert!(manager.set_managed_policy(86401, 0, 0).is_err());
+        let local = manager.input_deadline(&owner).unwrap().unwrap();
+        assert_eq!(lock_recover(&local).timeout, Some(Duration::from_secs(600)));
         owner.principal.principal_id = "connector:one".into();
         owner.session_id += 1;
-        assert_eq!(manager.input_deadline(&owner).unwrap().unwrap().timeout.as_secs(), 30);
-        manager.set_managed_idle(0).unwrap();
-        assert_eq!(manager.input_deadline(&owner).unwrap().unwrap().timeout.as_secs(), 30);
+        let active = manager.input_deadline(&owner).unwrap().unwrap();
+        assert_eq!(lock_recover(&active).timeout, Some(Duration::from_secs(30)));
+        let prior = Instant::now() - Duration::from_secs(15);
+        lock_recover(&active).last_input = Some(prior);
+        manager.set_managed_policy(0, 0, 0).unwrap();
+        assert_eq!(lock_recover(&active).timeout, Some(Duration::from_secs(600)));
+        assert_eq!(lock_recover(&active).last_input, Some(prior));
+        manager.set_managed_policy(10, 0, 0).unwrap();
+        assert!(lock_recover(&active).expired());
+        assert_eq!(lock_recover(&local).timeout, Some(Duration::from_secs(600)));
+        manager.set_managed_policy(0, 0, 0).unwrap();
+        assert!(manager.input_deadline(&owner).is_err());
         owner.principal.principal_id = "connector:two".into();
         owner.session_id += 1;
-        assert_eq!(manager.input_deadline(&owner).unwrap().unwrap().timeout.as_secs(), 600);
+        let fresh = manager.input_deadline(&owner).unwrap().unwrap();
+        assert_eq!(lock_recover(&fresh).timeout, Some(Duration::from_secs(600)));
+    }
+
+    #[tokio::test]
+    async fn managed_idle_can_be_enabled_after_first_frame_without_resetting_activity() {
+        let (mut manager, mut owner) = test_manager(2, false);
+        manager.input_timeout = Ok(None);
+        assert!(manager.input_deadline(&owner).unwrap().is_none());
+        manager.set_managed_policy(0, 0, 0).unwrap();
+        assert_eq!(lock_recover(&manager.managed).unwrap().timeout, Some(Duration::from_secs(900)));
+        manager.input_timeout = Ok(Some(Duration::ZERO));
+        manager.set_managed_policy(0, 0, 0).unwrap();
+        owner.principal.principal_id = "connector:live".into();
+        let deadline = manager.input_deadline(&owner).unwrap().unwrap();
+        let prior = Instant::now() - Duration::from_secs(90);
+        lock_recover(&deadline).last_input = Some(prior);
+        manager.set_managed_policy(120, 0, 0).unwrap();
+        assert!(!lock_recover(&deadline).expired());
+        manager.set_managed_policy(0, 0, 0).unwrap();
+        assert_eq!(lock_recover(&deadline).timeout, None);
+        manager.set_managed_policy(60, 0, 0).unwrap();
+        assert!(lock_recover(&deadline).expired());
     }
 
     #[tokio::test]
@@ -2029,7 +2359,7 @@ pub(crate) mod tests {
         let first = manager.input_deadline(&owner).unwrap().unwrap();
         owner.session_id += 1;
         assert!(Arc::ptr_eq(&first, &manager.input_deadline(&owner).unwrap().unwrap()));
-        *lock_recover(&first.last_input) = Some(Instant::now() - Duration::from_secs(31));
+        lock_recover(&first).last_input = Some(Instant::now() - Duration::from_secs(31));
         owner.session_id += 1;
         assert!(matches!(manager.input_deadline(&owner), Err(error) if error.status == 403));
         owner.session_id += 1;
@@ -2043,31 +2373,31 @@ pub(crate) mod tests {
         manager.input_timeout = Ok(Some(Duration::from_secs(30)));
         let session = joined_session(&manager, &owner).await;
         let deadline = session.input_deadline.as_ref().unwrap();
-        assert!(lock_recover(&deadline.last_input).is_none());
+        assert!(lock_recover(deadline).last_input.is_none());
         *lock_recover(&session.runtime) = Runtime::new();
         session.closed.send_replace(false);
         session.stop.store(false, Ordering::SeqCst);
         session.publish_stream_ready();
-        assert!(lock_recover(&deadline.last_input).is_some());
+        assert!(lock_recover(deadline).last_input.is_some());
         let prior = Instant::now() - Duration::from_secs(15);
-        *lock_recover(&deadline.last_input) = Some(prior);
+        lock_recover(deadline).last_input = Some(prior);
         session.publish_stream_ready();
         manager.update_access_expiry_for(owner.session_id, SystemTime::now() + Duration::from_secs(300), 2);
         let _frames = session.subscribe_frames().unwrap();
         session.chat.append(uuid::Uuid::new_v4(), "viewer", "test").unwrap();
         assert!(session.capture_active(&mut None));
-        assert_eq!(*lock_recover(&deadline.last_input), Some(prior));
+        assert_eq!(lock_recover(deadline).last_input, Some(prior));
         *lock_recover(&session.input) = Some(Box::new(TestInput));
         assert!(session.with_input(|_| Err(ApiError::forbidden("rejected"))).is_err());
-        assert_eq!(*lock_recover(&deadline.last_input), Some(prior));
+        assert_eq!(lock_recover(deadline).last_input, Some(prior));
         session.mouse(crate::desk::input::MouseInput::Move { x: 1, y: 1 }).unwrap();
-        assert!(lock_recover(&deadline.last_input).unwrap() > prior);
-        *lock_recover(&deadline.last_input) = Some(prior);
+        assert!(lock_recover(deadline).last_input.unwrap() > prior);
+        lock_recover(deadline).last_input = Some(prior);
         session.key(crate::desk::input::KeyInput::Text("x".into())).unwrap();
-        assert!(lock_recover(&deadline.last_input).unwrap() > prior);
+        assert!(lock_recover(deadline).last_input.unwrap() > prior);
         assert!(Arc::ptr_eq(deadline, &manager.input_deadline(&owner).unwrap().unwrap()));
         let (_, mut events) = session.subscribe_events().unwrap();
-        *lock_recover(&deadline.last_input) = Some(Instant::now() - Duration::from_secs(31));
+        lock_recover(deadline).last_input = Some(Instant::now() - Duration::from_secs(31));
         assert!(session.key(crate::desk::input::KeyInput::Text("x".into())).is_err());
         assert!(!session.capture_active(&mut None));
         assert!(lock_recover(&session.input).is_none());

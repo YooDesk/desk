@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tomllib
 import zipfile
-from package import load_product
+from package import load_product, stage_plugin_browser
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-linux-android"
@@ -103,7 +103,7 @@ def main():
             licenses = stage / "licenses"
             licenses.mkdir(exist_ok=True)
             shutil.copy2(notice, licenses / (notice.parent.name + "-copyright"))
-        shutil.copytree(ROOT / "frontend/packages/desk", stage / "browser", dirs_exist_ok=True)
+        stage_plugin_browser(ROOT, stage / "browser", "desk")
         # Preserve upstream license attribution in the independently released archive.
         for name in ("LICENSE", "LICENCE"):
             if (tree / name).is_file():

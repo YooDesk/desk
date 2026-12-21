@@ -141,6 +141,22 @@ def plugin_library_name(product_id, kind, platform):
     return 'lib' + stem + ('.dylib' if platform.startswith('macos') else '.so')
 
 
+def stage_plugin_browser(root, destination, kind):
+    spec = importlib.util.spec_from_file_location("shared_browser", root / "frontend/python/browser.py")
+    shared_browser = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shared_browser)
+    shared_browser.stage_browser(destination, kind)
+    if kind == "desk":
+        for script, fields in (
+            ("desk-chat.js", ("chat.audit.start", "chat.audit.stop")),
+            ("desk-files.js", ("file_audit_available", "body.audit")),
+        ):
+            source = (destination / script).read_text(encoding="utf-8")
+            for field in fields:
+                if field not in source:
+                    raise ValueError(f"Missing {field} in staged {script}. Update the frontend submodule.")
+
+
 def plugin(root, platform, kind, output):
     target = PLATFORMS[platform][0]
     stem=kind.replace('-','_') + '_plugin'
@@ -161,11 +177,7 @@ def plugin(root, platform, kind, output):
     with tempfile.TemporaryDirectory() as temporary:
         stage = Path(temporary)
         shutil.copy2(library, stage / filename)
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("shared_browser", root / "frontend/python/browser.py")
-        shared_browser = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(shared_browser)
-        shared_browser.stage_browser(stage / "assets" / kind, kind)
+        stage_plugin_browser(root, stage / "assets" / kind, kind)
         if kind == "desk" and platform.startswith("linux") and platform not in ("linux-mips64el", "linux-loong64-oldworld") and os.environ.get("DESK_PACKAGE_ENGINE", "1") == "1":
             for name in ["libdrmtap.so.0", "libdrmtap.manifest.json", "LICENSE.libdrmtap"]:
                 source = root / "target/release" / name

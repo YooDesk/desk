@@ -30,6 +30,7 @@ pub struct ChatMessage {
 }
 
 struct History {
+    audit: Option<std::sync::Weak<super::desk_session::DeskSession>>,
     messages: VecDeque<ChatMessage>,
     sequence: u64,
     recent: VecDeque<Instant>,
@@ -48,6 +49,7 @@ impl ChatRoom {
     pub fn new(expiry: SystemTime) -> Arc<Self> {
         Arc::new(Self {
             history: Mutex::new(History {
+                audit: None,
                 messages: VecDeque::new(),
                 sequence: 0,
                 recent: VecDeque::new(),
@@ -115,6 +117,27 @@ impl ChatRoom {
         )
     }
 
+    pub(super) fn set_audit(&self, session: &Arc<super::desk_session::DeskSession>, enabled: bool) -> Result<(), ApiError> {
+        let mut history = self.history.lock().unwrap_or_else(|err| err.into_inner());
+        if self.is_closed() || history.audit.as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|owner| owner.id() != session.id()) {
+            return Err(ApiError::state_conflict("chat audit unavailable"));
+        }
+        history.audit = enabled.then(|| Arc::downgrade(session));
+        Ok(())
+    }
+
+    pub(super) fn audit_owner(&self) -> Option<uuid::Uuid> {
+        self.history.lock().unwrap_or_else(|err| err.into_inner()).audit.as_ref()
+            .and_then(std::sync::Weak::upgrade).map(|owner| owner.id())
+    }
+
+    pub(super) fn stop_audit(&self, id: uuid::Uuid) {
+        let mut history = self.history.lock().unwrap_or_else(|err| err.into_inner());
+        if history.audit.as_ref().and_then(std::sync::Weak::upgrade).is_none_or(|owner| owner.id() == id) {
+            history.audit = None;
+        }
+    }
+
     /// UTF-8 字节限额和 NUL 检查先于历史写入，避免资源滥用。
     pub fn validate_text(text: &str) -> Result<(), ApiError> {
         if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES || text.contains('\0') {
@@ -130,6 +153,10 @@ impl ChatRoom {
         sender: &'static str,
         text: &str,
     ) -> Result<ChatMessage, ApiError> {
+        self.append_from(id, sender, text, None)
+    }
+
+    fn append_from(&self, id: uuid::Uuid, sender: &'static str, text: &str, session: Option<uuid::Uuid>) -> Result<ChatMessage, ApiError> {
         Self::validate_text(text)?;
         if self.is_closed() {
             return Err(ApiError::state_conflict("chat is closed"));
@@ -164,6 +191,11 @@ impl ChatRoom {
             text: text.to_owned(),
             timestamp: crate::timefmt::format_rfc3339(SystemTime::now()),
         };
+        if let Some(owner) = history.audit.as_ref().and_then(std::sync::Weak::upgrade) {
+            if sender == "host" || session == Some(owner.id()) {
+                owner.record_chat(&message);
+            }
+        }
         history.messages.push_back(message.clone());
         if history.messages.len() > MAX_MESSAGES {
             history.messages.pop_front();
@@ -172,7 +204,7 @@ impl ChatRoom {
     }
 
     /// 网页操作与既有 endpoint 认证/CSRF 共用，不引入匿名聊天通道。
-    pub fn endpoint(self: &Arc<Self>, value: &Value, read_only: bool) -> Result<Value, ApiError> {
+    pub fn endpoint(self: &Arc<Self>, value: &Value, read_only: bool, session: uuid::Uuid) -> Result<Value, ApiError> {
         match value["action"].as_str() {
             Some("chat.read") => {
                 let after = value["after"]
@@ -197,7 +229,7 @@ impl ChatRoom {
                     ApiError::invalid_request("missing chat text")
                 })?;
                 Self::validate_text(text)?;
-                Ok(json!({"message": self.append(id, "viewer", text)?}))
+                Ok(json!({"message": self.append_from(id, "viewer", text, Some(session))?}))
             }
             _ => Err(ApiError::invalid_request("unknown chat action")),
         }
@@ -231,10 +263,10 @@ mod tests {
             assert!(ChatRoom::validate_text(text).is_err());
         }
         assert!(room
-            .endpoint(&json!({"action":"chat.read","after":-1}), false)
+            .endpoint(&json!({"action":"chat.read","after":-1}), false, uuid::Uuid::nil())
             .is_err());
         assert_eq!(
-            room.endpoint(&json!({"action":"chat.send"}), true)
+            room.endpoint(&json!({"action":"chat.send"}), true, uuid::Uuid::nil())
                 .unwrap_err()
                 .status,
             403

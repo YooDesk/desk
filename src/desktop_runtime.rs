@@ -66,12 +66,20 @@ pub(crate) fn command(
 
     match request["op"].as_str() {
         #[cfg(any(feature = "desk-engine", target_os = "android"))]
-        Some("desk.audit.v1") => return Ok(business.desk.audit.next(request["ack"].as_str())),
+        Some("desk.file-approval.v1") => return Ok(json!(true)),
         #[cfg(any(feature = "desk-engine", target_os = "android"))]
-        Some("desk.idle.v1") => {
-            let seconds = request["seconds"].as_u64().ok_or_else(|| error("invalid idle policy"))?;
-            business.desk.set_managed_idle(seconds)?;
-            return Ok(json!({"idle_seconds":seconds}));
+        Some("desk.audit.v2") => {
+            let filter = request["filter"].as_str().filter(|value| matches!(*value, "all" | "lifecycle" | "end"))
+                .ok_or_else(|| error("invalid audit filter"))?;
+            return Ok(business.desk.audit.take_next(request["ack"].as_str(), filter));
+        }
+        #[cfg(any(feature = "desk-engine", target_os = "android"))]
+        Some("desk.policy.v1") => {
+            let seconds = request["idle_seconds"].as_u64().ok_or_else(|| error("invalid idle policy"))?;
+            let fps = u32::try_from(request["fps"].as_u64().unwrap_or(u64::MAX)).map_err(|_| error("invalid frame rate"))?;
+            let bitrate = u32::try_from(request["bitrate_kbps"].as_u64().unwrap_or(u64::MAX)).map_err(|_| error("invalid bitrate"))?;
+            business.desk.set_managed_policy(seconds, fps, bitrate)?;
+            return Ok(json!({"idle_seconds":seconds, "fps":fps, "bitrate_kbps":bitrate}));
         }
         Some("close.owner") => {
             business.remote.close_owner(id);

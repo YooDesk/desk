@@ -4,6 +4,7 @@
 //! WS 握手校验 Origin，并只认一次性票据或同源 Cookie 会话，不把票据回显为子协议。
 
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body, Bytes};
@@ -414,6 +415,7 @@ async fn run_endpoint(
             .and_then(|value| value.parse::<i32>().ok())
             .filter(|id| *id > 0)
             .ok_or_else(|| ApiError::invalid_request("invalid file transfer ID"))?;
+        session.approve_file("files.write", context).await?;
         let offset = write_file_stream(session, transfer_id, body).await.inspect_err(|error| {
             tracing::warn!(%request_id, transfer_id, status = error.status, code = error.code, "desktop upload stream failed");
         })?;
@@ -424,10 +426,17 @@ async fn run_endpoint(
     })?;
     let value = crate::json::parse_json_strict(&body)?;
     let action = crate::business::desk_session::authorize_endpoint(&value, context)?;
-    if action == "files.read"
-        && headers.get(header::ACCEPT).and_then(|value| value.to_str().ok())
-            == Some("application/octet-stream")
-    {
+    if matches!(action, "chat.audit.start" | "chat.audit.stop") {
+        let enable = action == "chat.audit.start";
+        session.change_chat_audit(enable, context).await?;
+        return Ok(success(serde_json::json!({"chat_audit":enable}), request_id).into_response());
+    }
+    if action == "files.read" {
+        if headers.get(header::ACCEPT).and_then(|value| value.to_str().ok())
+            != Some("application/octet-stream")
+        {
+            return Err(ApiError::invalid_request("file downloads require Accept: application/octet-stream"));
+        }
         let (Some(transfer_id), Some(offset)) =
             (
                 value["transfer_id"].as_i64().and_then(|id| i32::try_from(id).ok()),
@@ -436,6 +445,7 @@ async fn run_endpoint(
         else {
             return Err(ApiError::invalid_request("invalid file read cursor"));
         };
+        session.approve_file(action, context).await?;
         let stream = futures_util::stream::unfold(
             Some((session, offset)),
             move |cursor| async move {
@@ -461,6 +471,7 @@ async fn run_endpoint(
         );
         return Ok(binary_response(Body::from_stream(stream)));
     }
+    session.approve_file(action, context).await?;
     // FFI、文件 I/O、隐私屏等待均在 blocking 线程，避免堵塞 HTTP/WS runtime。
     let budget = match action {
         "input.release" => &CLEANUP,
@@ -707,8 +718,8 @@ pub async fn stream_ws(
             let Some(idle_generation) = session.idle_stream_generation() else { return; };
             // V2能力可能晚于可靠首图就绪；两种载体之间的升级也需要重订阅宽限。
             // 只延迟无流回收，不延长授权/租期，显式关闭和撤权仍立即生效。
-            // 未启用V2时，旧可靠流仍按原路径回收。
-            if media || media_v2 || media_v2_enabled { tokio::time::sleep(Duration::from_secs(5)).await; }
+            let grace = session.stream_reconnect_grace(media || media_v2 || media_v2_enabled);
+            if !grace.is_zero() { tokio::time::sleep(grace).await; }
             // 页面卸载时DELETE可能丢失或恰遇CSRF轮换；流断开由服务端回收。
             // 关闭包含原生I/O，不能阻塞Tokio网络线程。
             if let Err(error) =
@@ -1262,8 +1273,47 @@ impl<'request> SessionCreate<'request> {
 /// 业务 WS 只回选这一个固定子协议；票据候选不回显（设计 §3）。
 pub const BUSINESS_STREAM_PROTOCOL: &str = "raccess.business.v2";
 
+#[cfg(all(test, windows, feature = "desk-engine"))]
+#[path = "file_approval_test.rs"]
+mod file_approval_test;
+
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn file_approval_precedes_json_and_binary_io() {
+        use super::{header, run_endpoint, Body, HeaderMap};
+        let (_manager, session, context) = crate::business::desk_session::tests::file_confirmation_session().await;
+        let mut headers = HeaderMap::new();
+        for request in [
+            r#"{"action":"files.read","transfer_id":1,"offset":0}"#,
+            r#"{"action":"files.write","transfer_id":1,"offset":0,"data":"YQ=="}"#,
+        ] {
+            let error = run_endpoint(session.clone(), &context, &headers, Body::from(request), "test").await.unwrap_err();
+            assert_eq!(error.status, 400);
+        }
+        headers.insert(header::ACCEPT, "application/octet-stream".parse().unwrap());
+        for request in [
+            r#"{"action":"files.roots"}"#,
+            r#"{"action":"files.read","transfer_id":1,"offset":0}"#,
+            r#"{"action":"files.upload","path":"fixture","size":1}"#,
+            r#"{"action":"files.delete","path":"fixture","kind":"file"}"#,
+            r#"{"action":"files.commit","transfer_id":1}"#,
+        ] {
+            let error = run_endpoint(session.clone(), &context, &headers, Body::from(request), "test").await.unwrap_err();
+            assert_eq!(error.status, 403);
+        }
+        headers.insert(header::CONTENT_TYPE, "application/octet-stream".parse().unwrap());
+        headers.insert("x-desk-transfer-id", "1".parse().unwrap());
+        let unread = futures_util::stream::poll_fn(|_| -> std::task::Poll<Option<Result<super::Bytes, std::io::Error>>> {
+            panic!("unapproved stream was read")
+        });
+        let error = run_endpoint(session.clone(), &context, &headers, Body::from_stream(unread), "test").await.unwrap_err();
+        assert_eq!(error.status, 403);
+        for action in ["files.cancel", "chat.read", "video.codecs"] {
+            session.approve_file(action, &context).await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn legacy_stream_preserves_payload_order_and_control_policy() {
         for media in [false, true] {

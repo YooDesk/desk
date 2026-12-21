@@ -45,11 +45,24 @@ pub fn router(state: Arc<AppState>) -> Router {
         );
 
     Router::new()
+        .route(
+            &format!("{}/internal/v2/connector-intranet-file-approvals/", state.product_prefix()),
+            get(file_approvals),
+        )
         .nest(
             &format!("{}/webclient/desk/api/v2", state.product_prefix()),
             desk_api,
         )
         .with_state(state)
+}
+
+async fn file_approvals(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+    upgrade: axum::extract::WebSocketUpgrade,
+) -> axum::response::Response {
+    let broker = state.business.desk.file_approvals.clone();
+    upgrade.max_frame_size(1024).max_message_size(1024)
+        .on_upgrade(move |socket| async move { broker.serve(socket).await })
 }
 
 #[path = "../../frontend/rust/backend/http/websocket.rs"]

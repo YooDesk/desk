@@ -1,6 +1,5 @@
 """Short macOS direct HTTPS Desk file check; use the browser driver for sustained load."""
 import argparse
-import base64
 import concurrent.futures
 import hashlib
 import http.cookiejar
@@ -42,22 +41,34 @@ def main():
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
     )
 
-    def call(route, method="GET", body=None, csrf=None):
+    def call(route, method="GET", body=None, csrf=None, *, upload_id=None):
         headers = {"Origin": origin, "X-Request-ID": str(uuid.uuid4())}
-        if body is not None:
+        download = isinstance(body, dict) and body.get("action") == "files.read"
+        if download:
+            headers["Accept"] = "application/octet-stream"
+        if upload_id is not None:
+            headers["Content-Type"] = "application/octet-stream"
+            headers["X-Desk-Transfer-ID"] = str(upload_id)
+            data = body
+        else:
+            data = json.dumps(body).encode() if body is not None else None
+        if body is not None and upload_id is None:
             headers["Content-Type"] = "application/json"
         if csrf:
             headers["X-CSRF-Token"] = csrf
         request = urllib.request.Request(
             origin + prefix + route, headers=headers, method=method,
-            data=json.dumps(body).encode() if body is not None else None,
+            data=data,
         )
         try:
             with opener.open(request, timeout=20) as reply:
+                if download:
+                    return reply.read()
                 return json.load(reply)["data"] if reply.status != 204 else None
         except urllib.error.HTTPError as e:
             reason = json.load(e).get("error", {}).get("message", "")
-            raise RuntimeError(f"{(body or {}).get('action', method)}: HTTP {e.code}: {reason}") from None
+            action = "files.write" if upload_id is not None else (body or {}).get("action", method)
+            raise RuntimeError(f"{action}: HTTP {e.code}: {reason}") from None
 
     access = "/access/v2/"
     bootstrap = call(access + "bootstrap/")
@@ -82,14 +93,10 @@ def main():
     def transfer(name, size):
         fields = {"root_id": "system", "path": dirname + "/" + name}
         upload = endpoint("files.upload", **fields, size=size)["transfer_id"]
-        expected = hashlib.sha256()
         try:
-            for offset in range(0, size, 65536):
-                block = hashlib.shake_256(f"{name}:{offset}".encode()).digest(min(65536, size - offset))
-                expected.update(block)
-                receipt = endpoint("files.write", transfer_id=upload, offset=offset,
-                                   data=base64.b64encode(block).decode())
-                assert receipt["offset"] == offset + len(block)
+            payload = hashlib.shake_256(name.encode()).digest(size)
+            receipt = call(route + "endpoint/", "POST", payload, csrf, upload_id=upload)
+            assert receipt["offset"] == size
             assert endpoint("files.commit", transfer_id=upload)["name"] == name
         except BaseException:
             try:
@@ -101,17 +108,8 @@ def main():
         try:
             download = endpoint("files.download", **fields)
             assert download["size"] == size
-            received = hashlib.sha256()
-            offset = 0
-            while True:
-                block = endpoint("files.read", transfer_id=download["transfer_id"], offset=offset)
-                data = base64.b64decode(block["data"], validate=True)
-                offset += len(data)
-                assert offset == block["offset"]
-                received.update(data)
-                if block["done"]:
-                    break
-            assert offset == size and received.digest() == expected.digest()
+            received = endpoint("files.read", transfer_id=download["transfer_id"], offset=0)
+            assert received == payload
             return size
         finally:
             if download is not None:
